@@ -16,6 +16,8 @@ final class MacApp: AbstractApp {
     var lastFocusedNativeWindowOpaqueId: OpaqueWindowId? = nil
     private var thread: Thread?
     private var setFrameJobs: [OpaqueWindowId: RunLoopJob] = [:]
+    /// Skip the remaining windows of the app on quit, see withWindowForTermination
+    private var isUnresponsiveDuringTermination = false
     /// How long the app takes to process a frame change (3 AX calls). Written from the AX thread, read from main
     let frameChangeLatencyMs = LatencyEma()
     /// Opaque ids of windows that are known to have native tabs. See nonidempotentNativeTabSwapHeuristic
@@ -281,14 +283,20 @@ final class MacApp: AbstractApp {
         _ windowId: OpaqueWindowId,
         _ body: @Sendable @escaping (AXUIElement, UInt32, RunLoopJob) throws -> T?,
     ) -> T? {
-        guard let thread, let nativeWindowId = windowIdMapping.forward[windowId] else { return nil }
+        guard let thread, !isUnresponsiveDuringTermination, let nativeWindowId = windowIdMapping.forward[windowId] else { return nil }
         let future = CompletableFuture<T?>()
         thread.runInLoopAsync(job: RunLoopJob(.nonCancellable)) { [windows] job in
             // The AX thread can already have removed a window still present in the main actor's tree.
             let result = try? windows.threadGuarded[nativeWindowId].flatMap { try body($0.ax, nativeWindowId, job) }
             future.complete(result)
         }
-        return future.blockingGet()
+        // The AX thread might never run the job: a hung app (AX calls time out only after 6s each), or a die() on the
+        // AX thread that waits for the main thread, which is here. Don't let one app block the quit
+        guard let result = future.blockingGet(timeout: .seconds(2)) else {
+            isUnresponsiveDuringTermination = true
+            return nil
+        }
+        return result
     }
 
     func isWindowHeuristic(_ windowId: OpaqueWindowId, _ windowLevel: MacOsWindowLevel?, _ cm: CancellationMode) async throws -> Bool {
