@@ -71,7 +71,7 @@ struct FrozenWorkspace: Sendable {
             let prevRoot = workspace.rootTilingContainer // Save prevRoot into a variable to avoid it being garbage collected earlier than needed
             let potentialOrphans = prevRoot.allLeafWindowsRecursive
             prevRoot.unbindFromParent()
-            restoreTreeRecursive(frozenContainer: frozenWorkspace.rootTilingNode, parent: workspace, index: INDEX_BIND_LAST)
+            restoreTreeRecursive(frozenContainer: frozenWorkspace.rootTilingNode, parent: workspace)
             for window in (potentialOrphans - workspace.rootTilingContainer.allLeafWindowsRecursive) {
                 try await window.relayoutWindow(on: workspace, .cancellable, forceTile: true)
             }
@@ -84,29 +84,25 @@ struct FrozenWorkspace: Sendable {
     return true
 }
 
-@discardableResult
 @MainActor
-private func restoreTreeRecursive(frozenContainer: FrozenContainer, parent: NonLeafTreeNodeObject, index: Int) -> Bool {
+private func restoreTreeRecursive(frozenContainer: FrozenContainer, parent: NonLeafTreeNodeObject) {
     let container = TilingContainer(
         parent: parent,
         adaptiveWeight: frozenContainer.weight,
         frozenContainer.orientation,
         frozenContainer.layout,
-        index: index,
+        index: INDEX_BIND_LAST,
     )
 
-    for (index, child) in frozenContainer.children.enumerated() {
+    for child in frozenContainer.children {
         switch child {
             case .window(let w):
-                // Stop the loop if can't find the window, because otherwise all the subsequent windows will have incorrect index
-                guard let window = MacWindow.get(byId: w.id) else { return false }
-                window.bind(to: container, adaptiveWeight: w.weight, index: index)
+                guard let window = MacWindow.get(byId: w.id) else { continue }
+                window.bind(to: container, adaptiveWeight: w.weight, index: INDEX_BIND_LAST)
             case .container(let c):
-                // There is no reason to continue
-                if !restoreTreeRecursive(frozenContainer: c, parent: container, index: index) { return false }
+                restoreTreeRecursive(frozenContainer: c, parent: container)
         }
     }
-    return true
 }
 
 // Consider the following case:

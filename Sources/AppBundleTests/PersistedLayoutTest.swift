@@ -86,6 +86,23 @@ struct PersistedLayoutTest {
         assertEquals(wsB.rootTilingNode.children.count, 1)
     }
 
+    @Test func testMissingFirstWindowDoesNotBlockNestedWindowRestore() async throws {
+        let (world, _) = try #require(decodePersistedLayout(Data(snapshot.utf8), expectedBootTime: 42))
+        seedClosedWindowsCache(world)
+        let previousWorkspace = mainMonitorInfo.visibleWorkspace
+        defer {
+            _ = mainMonitorInfo.setVisibleWorkspace(previousWorkspace)
+            resetClosedWindowsCache()
+        }
+        // Window 100 closed while AeroSpace was stopped. Only its later sibling's window still exists.
+        let id = try #require(takePersistedOpaqueWindowId(200, pid: 7))
+        let window = TestWindow.new(id: id, parent: Workspace.get(byName: "c").rootTilingContainer)
+        let restored = try await restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window)
+        assertTrue(restored)
+        assertEquals(window.visualWorkspace?.name, "a")
+        assertEquals((window.parent as? TilingContainer)?.orientation, .v)
+    }
+
     @Test func testSnapshotIsIgnoredAfterReboot() {
         assertNil(decodePersistedLayout(Data(snapshot.utf8), expectedBootTime: 43))
         assertNil(takePersistedOpaqueWindowId(100, pid: 7))
