@@ -37,9 +37,11 @@ private final class UnresolvedPidCache: Sendable {
 
     private final class Entry {
         let pid: pid_t?
+        let executable: String?
         let resolvedAt: Date
-        init(_ pid: pid_t?) {
+        init(_ pid: pid_t?, _ executable: String?) {
             self.pid = pid
+            self.executable = executable
             self.resolvedAt = .now
         }
     }
@@ -47,34 +49,37 @@ private final class UnresolvedPidCache: Sendable {
     func get(_ app: NSRunningApplication) -> pid_t? {
         lock.withLock {
             if let entry = unsafe cache.object(forKey: app) {
-                if let pid = entry.pid, isProcessAlive(pid) { return pid }
+                // The path check: the pid of a dead app can be reused by another process
+                if let pid = entry.pid, executablePath(of: pid) == entry.executable { return pid }
                 // Don't scan all processes on every refresh for an app that can't be resolved
                 if entry.pid == nil && Date.now.timeIntervalSince(entry.resolvedAt) < 5 { return nil }
             }
-            let pid = findPid(of: app)
-            unsafe cache.setObject(Entry(pid), forKey: app)
+            let executable = app.executableURL?.resolvingSymlinksInPath().path
+            let pid = executable.flatMap { findPid(of: app, executable: $0) }
+            unsafe cache.setObject(Entry(pid, executable), forKey: app)
             return pid
         }
     }
 }
 
 /// ~5ms for ~1000 processes. That's why the result is cached
-private func findPid(of app: NSRunningApplication) -> pid_t? {
-    guard let executable = app.executableURL?.resolvingSymlinksInPath().path else { return nil }
+private func findPid(of app: NSRunningApplication, executable: String) -> pid_t? {
     let count = proc_listallpids(nil, 0)
     if count <= 0 { return nil }
     var pids = [pid_t](repeating: 0, count: Int(count) + 64)
     let filled = pids.withUnsafeMutableBytes { unsafe proc_listallpids($0.baseAddress, Int32($0.count)) }
     if filled <= 0 { return nil }
-    var path = [CChar](repeating: 0, count: Int(4 * MAXPATHLEN))
-    let candidates = pids.prefix(Int(filled)).filter { pid in
-        if pid <= 0 { return false }
-        return unsafe proc_pidpath(pid, &path, UInt32(path.count)) > 0 && String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) == executable
-    }
+    let candidates = pids.prefix(Int(filled)).filter { $0 > 0 && executablePath(of: $0) == executable }
     if candidates.count <= 1 { return candidates.first }
     // Several instances of the same executable: `exec` keeps the start time of the launcher, which is the launch date
     guard let launchDate = app.launchDate else { return nil }
     return candidates.min { abs(startTime(of: $0) - launchDate.timeIntervalSince1970) < abs(startTime(of: $1) - launchDate.timeIntervalSince1970) }
+}
+
+private func executablePath(of pid: pid_t) -> String? {
+    var path = [CChar](repeating: 0, count: Int(4 * MAXPATHLEN))
+    guard unsafe proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return nil }
+    return String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
 }
 
 private func startTime(of pid: pid_t) -> Double {

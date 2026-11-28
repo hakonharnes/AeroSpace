@@ -492,7 +492,8 @@ final class MacApp: AbstractApp {
         }
     }
 
-    private var isDead: Bool { nsApp.isTerminated || !isProcessAlive(pid) }
+    // resolvedPid != pid: an app whose pid had to be resolved died, and the pid might already belong to another process
+    private var isDead: Bool { nsApp.isTerminated || nsApp.resolvedPid != pid || !isProcessAlive(pid) }
 
     private func destroy() async {
         _ = await Task.startUnstructured { @MainActor [pid] in _ = MacApp.allAppsMap.removeValue(forKey: pid) }.result
