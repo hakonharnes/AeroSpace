@@ -12,6 +12,8 @@ xcrun swiftc -O -swift-version 6 benchapp.swift -o "$out/benchapp" 2>/dev/null
 osascript -e 'tell application "AeroSpace" to quit' 2>/dev/null || true
 pkill -x AeroSpaceApp 2>/dev/null || true
 pkill -x benchapp 2>/dev/null || true
+# Quitting moves every window back on screen, which takes a while. Two servers fighting over the windows skew the results
+for _ in $(seq 1 100); do pgrep -qx AeroSpace || pgrep -qx AeroSpaceApp || break; sleep 0.1; done
 sleep 1
 log="$out/openclose.log"
 rm -f "$log"
