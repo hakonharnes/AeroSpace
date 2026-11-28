@@ -24,7 +24,8 @@ import Common
 @MainActor private func validateStillPopups(_ filter: (Window) -> Bool) async throws {
     for node in macosPopupWindowsContainer.children where filter(node as! MacWindow) && (node as! MacWindow).tabGroup == nil {
         let popup = (node as! MacWindow)
-        let windowLevel = try await popup.getWindowLevel(.cancellable)
+        // Popups are re-checked because they might have become windows, a level change is one way to become one
+        let windowLevel = try await popup.getWindowLevel(.cancellable, fresh: true)
         if try await popup.isWindowHeuristic(windowLevel, .cancellable) {
             try await popup.relayoutWindow(on: globalFocus.workspace, .cancellable)
             await runOnWindowDetected(ifConventional: popup)

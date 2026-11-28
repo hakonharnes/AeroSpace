@@ -3,38 +3,29 @@ import CoreGraphics
 import Foundation
 
 @MainActor private var cache: [UInt32: MacOsWindowLevel] = [:]
-@MainActor private var wip: AwaitableOneTimeBroadcastLatch? = nil
 
-@MainActor func getWindowLevel(forNativeId windowId: UInt32, _ cm: CancellationMode) async throws -> MacOsWindowLevel? {
-    if let existing = cache[windowId] { return existing }
-    if let wip {
-        try await wip.await(cm)
-        return cache[windowId]
-    }
-    let latch = AwaitableOneTimeBroadcastLatch()
-    defer { await latch.signalToAll() }
-    wip = latch
-    cache = await computeCache()
-    wip = nil
-    return cache[windowId]
+/// The entries of closed windows are never removed one by one. Start over once there are many of them
+private let maxCachedWindowLevels = 1024
+
+@MainActor func getWindowLevel(forNativeId windowId: UInt32, _: CancellationMode, fresh: Bool = false) async throws -> MacOsWindowLevel? {
+    if !fresh, let existing = cache[windowId] { return existing }
+    // A new window isn't tiled until its level is known. Ask WindowServer about this window only (~0.2ms).
+    // Listing the windows of all apps (CGWindowListCopyWindowInfo) takes ~4ms for 260 windows
+    guard let level = queryWindowLevel(windowId) else { return nil }
+    if cache.count >= maxCachedWindowLevels { cache.removeAll(keepingCapacity: true) }
+    cache[windowId] = level
+    return level
 }
 
-@concurrent private func computeCache() async -> [UInt32: MacOsWindowLevel] {
-    var result: [UInt32: MacOsWindowLevel] = [:]
-    let options = CGWindowListOption(arrayLiteral: .excludeDesktopElements, .optionAll)
-    guard let cfArray = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [CFDictionary] else { return [:] }
-    for elem in cfArray {
-        let dict = elem as NSDictionary
-
-        guard let _windowLayer = dict[kCGWindowLayer] else { continue }
-        let windowLayer = ((_windowLayer as! CFNumber) as NSNumber).intValue
-
-        guard let _windowId = dict[kCGWindowNumber] else { continue }
-        let windowId = ((_windowId as! CFNumber) as NSNumber).uint32Value
-
-        result[windowId] = .new(windowLevel: windowLayer)
-    }
-    return result
+private func queryWindowLevel(_ windowId: UInt32) -> MacOsWindowLevel? {
+    // The array must contain raw CGWindowIDs, not boxed numbers
+    var ids = unsafe [UnsafeRawPointer(bitPattern: UInt(windowId))]
+    guard let array = unsafe CFArrayCreate(nil, &ids, ids.count, nil),
+          let infos = CGWindowListCreateDescriptionFromArray(array) as? [NSDictionary],
+          let info = infos.first(where: { ($0[kCGWindowNumber] as? NSNumber)?.uint32Value == windowId }),
+          let windowLayer = (info[kCGWindowLayer] as? NSNumber)?.intValue
+    else { return nil }
+    return .new(windowLevel: windowLayer)
 }
 
 enum MacOsWindowLevel: Sendable, Equatable {

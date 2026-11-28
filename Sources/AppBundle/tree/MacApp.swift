@@ -382,9 +382,9 @@ final class MacApp: AbstractApp {
         }
     }
 
-    @MainActor func getWindowLevel(_ windowId: OpaqueWindowId, _ cm: CancellationMode) async throws -> MacOsWindowLevel? {
+    @MainActor func getWindowLevel(_ windowId: OpaqueWindowId, _ cm: CancellationMode, fresh: Bool = false) async throws -> MacOsWindowLevel? {
         guard let nativeWindowId = windowIdMapping.forward[windowId] else { return nil }
-        return try await AppBundle::getWindowLevel(forNativeId: nativeWindowId, cm)
+        return try await AppBundle::getWindowLevel(forNativeId: nativeWindowId, cm, fresh: fresh)
     }
 
     /// - Parameter onAppRefreshed: called as soon as the alive windows of the app are known, without waiting for

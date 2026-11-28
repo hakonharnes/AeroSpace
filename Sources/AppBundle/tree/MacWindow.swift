@@ -85,8 +85,9 @@ final class MacWindow: Window {
         try await macApp.dumpWindowAxInfo(windowId: windowId, cm)
     }
 
-    @MainActor func getWindowLevel(_ cm: CancellationMode) async throws -> MacOsWindowLevel? {
-        try await macApp.getWindowLevel(windowId, cm)
+    /// - Parameter fresh: ask WindowServer even if the level is cached. The level of a window can change
+    @MainActor func getWindowLevel(_ cm: CancellationMode, fresh: Bool = false) async throws -> MacOsWindowLevel? {
+        try await macApp.getWindowLevel(windowId, cm, fresh: fresh)
     }
 
     func setNativeFullscreen(_ value: Bool) {
