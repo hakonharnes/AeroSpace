@@ -12,33 +12,99 @@ import Common
 /// workspaces keep using the corner. Hiding itself takes the app 20-50ms, moving a window takes a responsive app
 /// 1-3ms, so by default only apps measured to be slow at processing frame changes are hidden.
 
-/// pids hidden by AeroSpace (as opposed to apps hidden by the user with cmd-h)
-@MainActor private var appsHiddenByAeroSpace: Set<pid_t> = []
+/// Apps hidden by AeroSpace (as opposed to apps hidden by the user with cmd-h)
+@MainActor private var appsHiddenByAeroSpace: [pid_t: HideByAeroSpace] = [:]
 
-@MainActor func isAppHiddenByAeroSpace(_ pid: pid_t) -> Bool { appsHiddenByAeroSpace.contains(pid) }
+private struct HideByAeroSpace {
+    let requestedAt: Date
+    /// hide() takes the app a while (longer if its main thread is busy). Until then isHidden is still false, which
+    /// doesn't mean that the user unhid it
+    var isConfirmed = false
+}
 
-/// macOS unhid the app (cmd-tab, Dock click) or the app terminated
-@MainActor func forgetAppHiddenByAeroSpace(_ pid: pid_t) { appsHiddenByAeroSpace.remove(pid) }
+/// An app that didn't hide within this time won't: its windows go to the corner instead
+private let unconfirmedHideTimeout: TimeInterval = 10
+
+@MainActor func isAppHiddenByAeroSpace(_ pid: pid_t) -> Bool { appsHiddenByAeroSpace[pid] != nil }
+
+/// When AeroSpace unhid an app that it hid. The notifications of a quick hide/unhide/hide sequence (switching
+/// workspaces back and forth) can arrive after AeroSpace has already moved on
+@MainActor private var unhiddenByAeroSpaceAt: [pid_t: Date] = [:]
+private let notificationLag: TimeInterval = 2
+
+/// The app terminated
+@MainActor func forgetAppHiddenByAeroSpace(_ pid: pid_t) {
+    appsHiddenByAeroSpace[pid] = nil
+    unhiddenByAeroSpaceAt[pid] = nil
+}
+
+/// macOS unhid the app: AeroSpace did, or the user (cmd-tab, Dock click)
+@MainActor func onAppUnhidden(_ pid: pid_t) {
+    // The notification of AeroSpace's own previous unhide. It's not about the hide that AeroSpace requested since then
+    if let hide = appsHiddenByAeroSpace[pid], let unhiddenAt = unhiddenByAeroSpaceAt[pid], unhiddenAt < hide.requestedAt,
+       hide.requestedAt.distance(to: .now) < notificationLag
+    {
+        return
+    }
+    appsHiddenByAeroSpace[pid] = nil
+}
+
+/// macOS hid the app. Returns true if AeroSpace is behind it, as opposed to the user (cmd-h)
+@MainActor func onAppHidden(_ app: NSRunningApplication, _ pid: pid_t) -> Bool {
+    if appsHiddenByAeroSpace[pid] != nil {
+        appsHiddenByAeroSpace[pid]?.isConfirmed = true
+        return true
+    }
+    // AeroSpace unhid the app while its hide was still in progress, and the hide won. The app's workspace is visible
+    if let unhiddenAt = unhiddenByAeroSpaceAt[pid], unhiddenAt.distance(to: .now) < notificationLag {
+        app.unhide()
+        return true
+    }
+    return false
+}
 
 /// Called before laying out visible workspaces. Returns the apps that were unhidden
 @MainActor func unhideAppsOfVisibleWorkspaces() -> Set<MacApp> {
+    forgetAppsUnhiddenWithoutNotification()
+    if appsHiddenByAeroSpace.isEmpty && !config.automaticallyUnhideMacosHiddenApps { return [] }
     var unhidden: Set<MacApp> = []
-    for pid in appsHiddenByAeroSpace where MacApp.allAppsMap[pid] == nil || MacApp.allAppsMap[pid]?.nsApp.isHidden == false {
-        appsHiddenByAeroSpace.remove(pid) // Terminated, or the user unhid it in the meantime
-    }
-    for app in MacApp.allAppsMap.values where app.nsApp.isHidden {
+    // NSRunningApplication.isHidden is a LaunchServices round trip (~0.3ms). The function is called several times per
+    // refresh session, don't ask every app, only the ones that have something to show
+    let appsOfVisibleWindows = MacWindow.allWindows.filter { $0.workspaceForHiding?.isVisible == true }.map(\.macApp).toSet()
+    for app in appsOfVisibleWindows {
         // Apps hidden by a previous AeroSpace instance that crashed (and so couldn't unhide them) are hidden by
         // "nobody". With automatically-unhide-macos-hidden-apps the user wants hidden apps back anyway
-        let hiddenByUs = appsHiddenByAeroSpace.contains(app.pid)
-        if !hiddenByUs && !config.automaticallyUnhideMacosHiddenApps { continue }
-        let hasVisibleWindow = MacWindow.allWindows.contains { $0.macApp == app && $0.workspaceForHiding?.isVisible == true }
-        if hasVisibleWindow {
+        let hiddenByUs = appsHiddenByAeroSpace[app.pid] != nil
+        // hide() takes the app a while. isHidden of an app that is being hidden is still false, unhide it anyway
+        if hiddenByUs || config.automaticallyUnhideMacosHiddenApps && app.nsApp.isHidden {
             app.nsApp.unhide()
-            appsHiddenByAeroSpace.remove(app.pid)
+            if hiddenByUs { unhiddenByAeroSpaceAt[app.pid] = .now }
+            appsHiddenByAeroSpace[app.pid] = nil
             unhidden.insert(app)
         }
     }
     return unhidden
+}
+
+@MainActor private var lastSweepOfAppsHiddenByAeroSpace: Date = .distantPast
+
+/// macOS tells when an app is unhidden or terminated (see GlobalObserver), the sweep is the safety net for missed
+/// notifications. It asks every hidden app (a LaunchServices round trip each), that's why it's throttled
+@MainActor private func forgetAppsUnhiddenWithoutNotification() {
+    if appsHiddenByAeroSpace.isEmpty && unhiddenByAeroSpaceAt.isEmpty || lastSweepOfAppsHiddenByAeroSpace.distance(to: .now) < 1 { return }
+    lastSweepOfAppsHiddenByAeroSpace = .now
+    unhiddenByAeroSpaceAt = unhiddenByAeroSpaceAt.filter { $0.value.distance(to: .now) < notificationLag }
+    for (pid, hide) in appsHiddenByAeroSpace {
+        guard let app = MacApp.allAppsMap[pid] else {
+            appsHiddenByAeroSpace[pid] = nil // Terminated
+            continue
+        }
+        if app.nsApp.isHidden {
+            appsHiddenByAeroSpace[pid]?.isConfirmed = true
+        } else if hide.isConfirmed || hide.requestedAt.distance(to: .now) > unconfirmedHideTimeout {
+            appsHiddenByAeroSpace[pid] = nil // The user unhid it in the meantime, or the app never hid
+        }
+    }
 }
 
 /// The frontmost app can't be hidden right away: macOS would activate some other app in response, which races with
@@ -62,7 +128,7 @@ private let slowAppFrameChangeMs: Double = 12
         let isSlow = (app.frameChangeLatencyMs.value ?? 0) > slowAppFrameChangeMs
         // An app that is already hidden stays hidden even if it got faster: unhiding it to move its windows would
         // show them for a moment
-        let shouldHide = config.hideAppsOnInvisibleWorkspaces == .always || isSlow || appsHiddenByAeroSpace.contains(app.pid)
+        let shouldHide = config.hideAppsOnInvisibleWorkspaces == .always || isSlow || isAppHiddenByAeroSpace(app.pid)
         let allInvisible = shouldHide && app.pid != myPid &&
             MacWindow.allWindows.filter { $0.macApp == app }.allSatisfy { $0.workspaceForHiding?.isVisible == false }
         if !allInvisible {
@@ -77,9 +143,17 @@ private let slowAppFrameChangeMs: Double = 12
             } else {
                 remaining += windows
             }
-        } else if !appsHiddenByAeroSpace.contains(app.pid) {
+        } else if !isAppHiddenByAeroSpace(app.pid) {
+            // An app that the user hid (cmd-h) is the user's: unhiding it with its workspace would be wrong.
+            // One LaunchServices round trip, only when an app is about to be hidden. An app that AeroSpace has just
+            // unhid is still hidden until the unhide is processed
+            let unhiddenRecently = unhiddenByAeroSpaceAt[app.pid].map { $0.distance(to: .now) < notificationLag } ?? false
+            if !unhiddenRecently && app.nsApp.isHidden { continue }
+            // The return value isn't trusted: hide() of an app whose unhide is in progress returns false, but the app
+            // gets hidden. An app that really never hides is caught by unconfirmedHideTimeout
             app.nsApp.hide()
-            appsHiddenByAeroSpace.insert(app.pid)
+            appsHiddenByAeroSpace[app.pid] = HideByAeroSpace(requestedAt: .now)
+            unhiddenByAeroSpaceAt[app.pid] = nil
         }
     }
     if let d = frontmostHideDeferredSince, d.pid != frontmostPid { frontmostHideDeferredSince = nil }
@@ -88,10 +162,11 @@ private let slowAppFrameChangeMs: Double = 12
 
 /// AeroSpace quits or gets disabled: give the apps back
 @MainActor func unhideAllAppsHiddenByAeroSpace() {
-    for pid in appsHiddenByAeroSpace {
+    for pid in appsHiddenByAeroSpace.keys {
         MacApp.allAppsMap[pid]?.nsApp.unhide()
     }
-    appsHiddenByAeroSpace = []
+    appsHiddenByAeroSpace = [:]
+    unhiddenByAeroSpaceAt = [:]
 }
 
 extension MacWindow {

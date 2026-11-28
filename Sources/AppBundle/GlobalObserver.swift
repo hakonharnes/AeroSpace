@@ -15,7 +15,7 @@ enum GlobalObserver {
                 // Synchronously, before any refresh session observes the native focus change caused by the termination
                 case NSWorkspace.didTerminateApplicationNotification: MainActor.assumeIsolated { onAppTerminated(pid); forgetAppHiddenByAeroSpace(pid) }
                 case NSWorkspace.didActivateApplicationNotification: MainActor.assumeIsolated { onAppActivated(pid) }
-                case NSWorkspace.didUnhideApplicationNotification: MainActor.assumeIsolated { forgetAppHiddenByAeroSpace(pid) }
+                case NSWorkspace.didUnhideApplicationNotification: MainActor.assumeIsolated { onAppUnhidden(pid) }
                 default: break
             }
         }
@@ -32,10 +32,11 @@ enum GlobalObserver {
     private static func onHideApp(_ notification: Notification) {
         nativeFocusEpoch.bump()
         let notifName = notification.name.rawValue
-        let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.resolvedPid
+        let nsApp = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        let pid = nsApp?.resolvedPid
         Task.startUnstructured { @MainActor in
             guard let token: RunSessionGuard = .isServerEnabled else { return }
-            if let pid, isAppHiddenByAeroSpace(pid) { return } // Hidden by AeroSpace itself, see appHiding.swift
+            if let nsApp, let pid, onAppHidden(nsApp, pid) { return } // Hidden by AeroSpace itself, see appHiding.swift
             try await runLightSession(.globalObserver(notifName), token) {
                 if config.automaticallyUnhideMacosHiddenApps {
                     if let w = prevFocus?.windowOrNil,
