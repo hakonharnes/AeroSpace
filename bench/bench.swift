@@ -62,8 +62,12 @@ func cli(_ cliArgs: String...) -> String {
     return String(decoding: data, as: UTF8.self)
 }
 
+// AeroSpace's %{window-id} is not a CGWindowID. Other window managers that are measured with this harness might
+// only know %{window-id}, hence the override
+let windowIdFormat = ProcessInfo.processInfo.environment["BENCH_WINDOW_ID_FORMAT"] ?? "%{window-id-native}"
+
 func windowIds(_ workspace: String) -> [CGWindowID] {
-    cli("list-windows", "--workspace", workspace, "--format", "%{window-id}")
+    cli("list-windows", "--workspace", workspace, "--format", windowIdFormat)
         .split(separator: "\n").compactMap { CGWindowID($0.trimmingCharacters(in: .whitespaces)) }
 }
 

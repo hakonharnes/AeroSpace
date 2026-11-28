@@ -30,6 +30,8 @@ given windows shows the desktop while a command runs (e.g. `aerospace fullscreen
 
 The scripts only need the `aerospace` CLI subset `workspace`, `list-workspaces --focused`, `list-windows --workspace|--all
 --format`, so other window managers that speak it can be measured with the same harness (see ~/window-manager/poc).
+The windows are looked up in WindowServer by `%{window-id-native}`. For a window manager whose `%{window-id}` already
+is the macOS window id, set `BENCH_WINDOW_ID_FORMAT='%{window-id}'`.
 
 Results are noisy (the slow app answers AX requests at random moments), run the builds you compare interleaved.
 
