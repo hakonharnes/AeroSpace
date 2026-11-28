@@ -116,6 +116,14 @@ public func throwT<T, E: Error>(_ error: E) throws(E) -> T { throw error }
 
 public func getStringStacktrace() -> String { Thread.callStackSymbols.joined(separator: "\n") }
 
+/// - Parameter returnAddresses: `Thread.callStackReturnAddresses`. Cheap to capture, unlike `Thread.callStackSymbols`
+public func symbolicateStacktrace(_ returnAddresses: [NSNumber]) -> String {
+    var addresses: [UnsafeMutableRawPointer?] = unsafe returnAddresses.map { unsafe UnsafeMutableRawPointer(bitPattern: $0.uintValue) }
+    guard let symbols = unsafe backtrace_symbols(&addresses, Int32(addresses.count)) else { return "" }
+    defer { unsafe free(symbols) }
+    return unsafe (0 ..< addresses.count).map { unsafe symbols[$0].map { unsafe String(cString: $0) } ?? "" }.joined(separator: "\n")
+}
+
 @inlinable public func die(_ message: String = "", fileId: MyFileId = #myFileId) -> Never {
     dieT(message, fileId: fileId)
 }

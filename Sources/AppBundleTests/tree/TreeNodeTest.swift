@@ -15,6 +15,18 @@ struct TreeNodeTest {
         #expect(window.parent == nil)
     }
 
+    @Test func testUnboundStacktrace() {
+        let workspace = Workspace.get(byName: name)
+        let window = TestWindow.new(id: 1, parent: workspace.rootTilingContainer)
+        #expect(window.unboundStacktrace == nil)
+
+        window.unbindFromParent()
+        #expect(window.unboundStacktrace?.contains("testUnboundStacktrace") == true)
+
+        window.bind(to: workspace.rootTilingContainer, adaptiveWeight: 1, index: 0)
+        #expect(window.unboundStacktrace == nil)
+    }
+
     @Test func testIsEffectivelyEmpty() {
         let workspace = Workspace.get(byName: name)
 

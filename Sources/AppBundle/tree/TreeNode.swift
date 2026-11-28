@@ -18,7 +18,10 @@ open class TreeNode: Equatable, AeroAny {
     // - move-mouse command
     // - focus-follows-mouse
     var lastAppliedLayoutPhysicalRect: Rect? = nil // with real inner gaps
-    final var unboundStacktrace: String? = nil
+    // Return addresses only. Nodes are unbound all the time (every workspace switch), symbolicating the stacktrace
+    // takes about a millisecond, and it's only needed to report a bug
+    private final var unboundCallStack: [NSNumber]? = nil
+    final var unboundStacktrace: String? { unboundCallStack.map(symbolicateStacktrace) }
     var isBound: Bool { parent != nil } // todo drop, once https://github.com/nikitabobko/AeroSpace/issues/1215 is fixed
 
     @MainActor
@@ -92,7 +95,7 @@ open class TreeNode: Equatable, AeroAny {
         }
         newParent._children.insert(self, at: index != INDEX_BIND_LAST ? index : newParent._children.count)
         _parent = newParent
-        unboundStacktrace = nil
+        unboundCallStack = nil
         // todo consider disabling automatic mru propogation
         // 1. "floating windows" in FocusCommand break the MRU because of that :(
         // 2. Misbehaved apps that abuse real window as popups https://github.com/nikitabobko/AeroSpace/issues/106 (the
@@ -107,7 +110,7 @@ open class TreeNode: Equatable, AeroAny {
         let index = _parent._children.remove(element: self) ?? dieT("Can't find child in its parent")
         check(_parent._mruChildren.remove(self))
         self._parent = nil
-        unboundStacktrace = getStringStacktrace()
+        unboundCallStack = Thread.callStackReturnAddresses
 
         return BindingData(parent: _parent, adaptiveWeight: adaptiveWeight, index: index)
     }
