@@ -241,18 +241,12 @@ final class MacApp: AbstractApp {
 
     func setAxFrameForTermination(_ windowId: OpaqueWindowId, _ topLeft: Point?, _ size: CGSize?) {
         setFrameJobs.removeValue(forKey: windowId)?.cancel()
-        let semaphore = DispatchSemaphore(value: 0)
-        let nativeWindowId = windowIdMapping.forward[windowId]
-        let job = withWindowAsync(windowId, .nonCancellable) { [axApp] window, job in
-            if let nativeWindowId { AppliedFrames.ofCurrentThread.forget(nativeWindowId) }
-            try? disableAnimations(app: axApp.threadGuarded, AppliedFrames.ofCurrentThread, job) {
+        _ = withWindowForTermination(windowId) { [axApp] window, nativeWindowId, job -> Void? in
+            AppliedFrames.ofCurrentThread.forget(nativeWindowId)
+            try disableAnimations(app: axApp.threadGuarded, AppliedFrames.ofCurrentThread, job) {
                 try setFrame(window, topLeft, size, job)
             }
-            semaphore.signal()
-        }
-        switch job.isCancelled {
-            case true: return
-            case false: semaphore.wait()
+            return ()
         }
     }
 
@@ -278,14 +272,23 @@ final class MacApp: AbstractApp {
     }
 
     func getAxRectForTermination(_ windowId: OpaqueWindowId) -> Rect? {
-        let future = CompletableFuture<Rect?>()
-        let job = withWindowAsync(windowId, .nonCancellable) { window, job in
-            future.complete(try AppBundle::getAxRect(window: window, job: job))
+        withWindowForTermination(windowId) { window, _, job in
+            try AppBundle::getAxRect(window: window, job: job)
         }
-        return switch job.isCancelled {
-            case true: nil
-            case false: future.blockingGet()
+    }
+
+    private func withWindowForTermination<T>(
+        _ windowId: OpaqueWindowId,
+        _ body: @Sendable @escaping (AXUIElement, UInt32, RunLoopJob) throws -> T?,
+    ) -> T? {
+        guard let thread, let nativeWindowId = windowIdMapping.forward[windowId] else { return nil }
+        let future = CompletableFuture<T?>()
+        thread.runInLoopAsync(job: RunLoopJob(.nonCancellable)) { [windows] job in
+            // The AX thread can already have removed a window still present in the main actor's tree.
+            let result = try? windows.threadGuarded[nativeWindowId].flatMap { try body($0.ax, nativeWindowId, job) }
+            future.complete(result)
         }
+        return future.blockingGet()
     }
 
     func isWindowHeuristic(_ windowId: OpaqueWindowId, _ windowLevel: MacOsWindowLevel?, _ cm: CancellationMode) async throws -> Bool {
