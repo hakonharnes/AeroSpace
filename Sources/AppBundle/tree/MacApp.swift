@@ -28,7 +28,14 @@ final class MacApp: AbstractApp {
     private var windowIdMapping = BiDictionary<OpaqueWindowId, UInt32>()
     @MainActor private static var focusJob: RunLoopJob? = nil
 
-    /*conforms*/ var name: String? { nsApp.localizedName }
+    // NSRunningApplication.localizedName is a LaunchServices round trip (~0.2ms). The tray menu asks the name of the
+    // app of every window in every session, including the read-only queries of status bars
+    private var cachedName: String? = nil
+    /*conforms*/ var name: String? {
+        if let cachedName { return cachedName }
+        cachedName = nsApp.localizedName // nil while the app is launching
+        return cachedName
+    }
     /*conforms*/ var execPath: String? { nsApp.executableURL?.path }
     /*conforms*/ var bundlePath: String? { nsApp.bundleURL?.path }
 
