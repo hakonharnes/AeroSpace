@@ -103,6 +103,18 @@ struct PersistedLayoutTest {
         assertEquals((window.parent as? TilingContainer)?.orientation, .v)
     }
 
+    @Test func testQuitDuringDebounceWritesLatestSnapshot() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "layout.json")
+        let writer = PersistedLayoutWriter(url: url)
+        writer.schedule(Data("first".utf8))
+        writer.schedule(Data("latest".utf8))
+        writer.flush()
+        let saved = try Data(contentsOf: url)
+        assertEquals(saved, Data("latest".utf8))
+    }
+
     @Test func testSnapshotIsIgnoredAfterReboot() {
         assertNil(decodePersistedLayout(Data(snapshot.utf8), expectedBootTime: 43))
         assertNil(takePersistedOpaqueWindowId(100, pid: 7))

@@ -26,23 +26,49 @@ private let bootTime: Int = {
     return unsafe sysctlbyname("kern.boottime", &tv, &size, nil, 0) == 0 ? Int(tv.tv_sec) : 0
 }()
 
-@MainActor private var lastPersistedLayout: Data? = nil
-@MainActor private var persistLayoutTask: Task<(), Never>? = nil
+@MainActor let persistedLayoutWriter = PersistedLayoutWriter(url: persistedLayoutUrl)
+
+@MainActor final class PersistedLayoutWriter {
+    private let url: URL
+    private let queue = DispatchQueue(label: "AeroSpace.persistLayout")
+    private var lastScheduled: Data?
+    private var pending: Data?
+    private var debounce: Task<Void, Never>?
+
+    init(url: URL) { self.url = url }
+
+    func schedule(_ data: Data) {
+        guard data != lastScheduled else { return }
+        lastScheduled = data
+        pending = data
+        debounce?.cancel()
+        debounce = Task.startUnstructured { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { self.submitPending() }
+        }
+    }
+
+    private func submitPending() {
+        guard let data = pending else { return }
+        pending = nil
+        queue.async { [url] in
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    func flush() {
+        debounce?.cancel()
+        submitPending()
+        queue.sync {} // Wait for all submitted writes before exiting.
+    }
+}
 
 /// Call it at the end of every refresh session. Writes only if something changed, debounced
 @MainActor func persistLayoutIfNeeded() {
     if !config.restoreLayoutOnRestart || isStartup || isUnitTest { return }
-    guard let data = encodePersistedLayout(bootTime: bootTime, nativeIdOf: macosWindowIdAndPid), data != lastPersistedLayout else { return }
-    lastPersistedLayout = data
-    persistLayoutTask?.cancel()
-    persistLayoutTask = Task.startUnstructured { @MainActor in
-        try? await Task.sleep(for: .milliseconds(300))
-        if Task.isCancelled { return }
-        let url = persistedLayoutUrl
-        await Task.detached {
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
-        }.value
+    if let data = encodePersistedLayout(bootTime: bootTime, nativeIdOf: macosWindowIdAndPid) {
+        persistedLayoutWriter.schedule(data)
     }
 }
 
