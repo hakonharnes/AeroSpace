@@ -10,7 +10,7 @@ enum GlobalObserver {
         }
         let notifName = notification.name.rawValue
         nativeFocusEpoch.bump()
-        if let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier {
+        if let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.resolvedPid {
             switch notification.name {
                 // Synchronously, before any refresh session observes the native focus change caused by the termination
                 case NSWorkspace.didTerminateApplicationNotification: MainActor.assumeIsolated { onAppTerminated(pid); forgetAppHiddenByAeroSpace(pid) }
@@ -21,7 +21,7 @@ enum GlobalObserver {
         }
         // The activated app is the only one that could get new windows, the other apps are not asked anything
         let activatedPid: pid_t? = notification.name == NSWorkspace.didActivateApplicationNotification
-            ? (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            ? (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.resolvedPid
             : nil
         Task.startUnstructured { @MainActor in
             if !TrayMenuModel.shared.isEnabled { return }
@@ -32,7 +32,7 @@ enum GlobalObserver {
     private static func onHideApp(_ notification: Notification) {
         nativeFocusEpoch.bump()
         let notifName = notification.name.rawValue
-        let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+        let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.resolvedPid
         Task.startUnstructured { @MainActor in
             guard let token: RunSessionGuard = .isServerEnabled else { return }
             if let pid, isAppHiddenByAeroSpace(pid) { return } // Hidden by AeroSpace itself, see appHiding.swift

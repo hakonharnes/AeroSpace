@@ -61,7 +61,9 @@ app=/Applications/AeroSpace.app
 cli="$(readlink /opt/homebrew/bin/aerospace 2>/dev/null || echo /opt/homebrew/bin/aerospace)"
 
 osascript -e 'tell application "AeroSpace" to quit' 2> /dev/null || true
-sleep 1
+# Quitting moves every window back on screen, which takes a while with slow apps. Replacing the bundle or starting the
+# new instance before the old one is gone can lose the persisted layout
+for _ in $(seq 1 100); do pgrep -qx AeroSpace || break; sleep 0.1; done
 rm -rf "$app"
 cp -R "$out/AeroSpace.app" "$app"
 cp "$out/aerospace" "$cli"

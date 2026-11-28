@@ -140,11 +140,11 @@ extension TabGroup {
     let onScreen = onScreenWindowIds()
     let frontmost = NSWorkspace.shared.frontmostApplication
     var axFocused: OpaqueWindowId? = nil
-    if let frontmost, let app = MacApp.allAppsMap[frontmost.processIdentifier], groups.contains(where: { $0.active?.app.pid == app.pid }) {
+    if let frontmost, let app = MacApp.allAppsMap[frontmost.resolvedPid], groups.contains(where: { $0.active?.app.pid == app.pid }) {
         axFocused = try await app.getFocusedWindow(.cancellable)?.windowId
     }
     for group in groups {
-        group.syncActiveTab(frontmostPid: frontmost?.processIdentifier, axFocusedWindowId: axFocused, onScreen: onScreen)
+        group.syncActiveTab(frontmostPid: frontmost?.resolvedPid, axFocusedWindowId: axFocused, onScreen: onScreen)
     }
 }
 

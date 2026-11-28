@@ -59,7 +59,7 @@ struct NativeFocusSnapshot: Equatable {
     let frontmostAppPid: pid_t?
 
     @MainActor static var current: NativeFocusSnapshot {
-        NativeFocusSnapshot(epoch: nativeFocusEpoch.value, frontmostAppPid: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+        NativeFocusSnapshot(epoch: nativeFocusEpoch.value, frontmostAppPid: NSWorkspace.shared.frontmostApplication?.resolvedPid)
     }
 }
 

@@ -43,7 +43,7 @@ final class MacApp: AbstractApp {
     ) {
         self.nsApp = nsApp
         self.axApp = .init(axApp)
-        self.pid = nsApp.processIdentifier
+        self.pid = nsApp.resolvedPid
         self.rawAppBundleId = nsApp.bundleIdentifier
         self.appId = nsApp.bundleIdentifier.flatMap { KnownBundleId.init(rawValue: $0) }
         assert(!axSubscriptions.isEmpty)
@@ -55,9 +55,11 @@ final class MacApp: AbstractApp {
         // Don't perceive any of the lock screen windows as real windows
         // Otherwise, false positive ax notifications might trigger that lead to gcWindows
         if nsApp.bundleIdentifier == lockScreenAppBundleId { return nil }
-        let pid = nsApp.processIdentifier
+        let pid = nsApp.resolvedPid
         // AX requests crash if you send them to yourself
         if pid == myPid { return nil }
+        // Unknown pid (see resolvedPid). All such apps would share the same allAppsMap entry
+        if pid <= 0 { return nil }
 
         if let existing = allAppsMap[pid] { return existing }
         try checkCancellation()
@@ -70,7 +72,7 @@ final class MacApp: AbstractApp {
 
         let thread = Thread {
             $axTaskLocalAppThreadToken.withValue(AxAppThreadToken(pid: pid, idForDebug: nsApp.idForDebug)) {
-                let axApp = AXUIElementCreateApplication(nsApp.processIdentifier)
+                let axApp = AXUIElementCreateApplication(pid)
                 let handlers: HandlerToNotifKeyMapping = unsafe [
                     (refreshObs, [kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification]),
                 ]
@@ -374,7 +376,7 @@ final class MacApp: AbstractApp {
     ) async throws -> [MacApp: [OpaqueWindowId: WindowLifeStatus]] {
         for app in MacApp.allAppsMap.values { // gc dead apps
             try checkCancellation()
-            if app.nsApp.isTerminated {
+            if app.isDead {
                 await app.destroy()
             }
         }
@@ -413,7 +415,7 @@ final class MacApp: AbstractApp {
     }
 
     @MainActor func refreshAndGetAliveWindowIds(frontmostAppBundleId: String?) async throws -> [OpaqueWindowId: WindowLifeStatus] {
-        if nsApp.isTerminated {
+        if isDead {
             await destroy()
             return [:]
         }
@@ -478,6 +480,8 @@ final class MacApp: AbstractApp {
             bgTabsScheduledForPrune.insert(backgroundTabId)
         }
     }
+
+    private var isDead: Bool { nsApp.isTerminated || !isProcessAlive(pid) }
 
     private func destroy() async {
         _ = await Task.startUnstructured { @MainActor [pid] in _ = MacApp.allAppsMap.removeValue(forKey: pid) }.result
