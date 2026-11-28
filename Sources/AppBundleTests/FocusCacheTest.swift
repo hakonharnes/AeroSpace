@@ -141,4 +141,17 @@ struct SetFrameOrderTest {
         let otherMonitor = Rect(topLeftX: 3000, topLeftY: 0, width: 500, height: 500)
         assertFalse(shouldMoveBeforeResize(left, otherMonitor))
     }
+
+    @Test func testWindowHiddenInTheCornerIsMovedUpByMacOs() {
+        // Requested: one pixel of the window on a 3840x1600 monitor. macOS keeps the 32px title bar on screen
+        assertTrue(isPositionConstrainedByMacOs(requested: Point(x: 3839, y: 1599), actual: Point(x: 3839, y: 1568)))
+        // The window is where it was asked to be
+        assertFalse(isPositionConstrainedByMacOs(requested: Point(x: 3839, y: 1599), actual: Point(x: 3839, y: 1599)))
+        assertFalse(isPositionConstrainedByMacOs(requested: Point(x: 3839, y: 1599), actual: Point(x: 3839, y: 1598.5)))
+        // Somebody else moved the window
+        assertFalse(isPositionConstrainedByMacOs(requested: Point(x: 3839, y: 1599), actual: Point(x: 100, y: 1568)))
+        assertFalse(isPositionConstrainedByMacOs(requested: Point(x: 3839, y: 1599), actual: Point(x: 3839, y: 1650)))
+        // Moved up further than a title bar: the app or the user did it
+        assertFalse(isPositionConstrainedByMacOs(requested: Point(x: 3839, y: 1599), actual: Point(x: 3839, y: 800)))
+    }
 }

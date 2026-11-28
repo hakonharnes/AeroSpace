@@ -191,7 +191,7 @@ final class MacWindow: Window {
                 let onePixelOffset = macApp.appId == .zoom ? .zero : Point(x: 1, y: 1)
                 p = nodeMonitorInfo.visibleRect.bottomRightCorner - onePixelOffset
         }
-        setAxFrame(p, nil)
+        setAxFrame(p, nil, isHidingInCorner: true)
     }
 
     @MainActor
@@ -232,10 +232,14 @@ final class MacWindow: Window {
     }
 
     @MainActor override func setAxFrame(_ topLeft: Point?, _ size: CGSize?) {
-        macApp.setAxFrame(windowId, topLeft, size)
+        setAxFrame(topLeft, size, isHidingInCorner: false)
+    }
+
+    @MainActor private func setAxFrame(_ topLeft: Point?, _ size: CGSize?, isHidingInCorner: Bool) {
+        macApp.setAxFrame(windowId, topLeft, size, isHidingInCorner: isHidingInCorner)
         // Tabs share one frame: keep the parked siblings stacked under the active tab (and in the corner with it)
         for sibling in tabGroup?.siblings ?? [] where sibling !== self {
-            sibling.macApp.setAxFrame(sibling.windowId, topLeft, size)
+            sibling.macApp.setAxFrame(sibling.windowId, topLeft, size, isHidingInCorner: isHidingInCorner)
         }
     }
 

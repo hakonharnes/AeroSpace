@@ -227,7 +227,8 @@ final class MacApp: AbstractApp {
         }
     }
 
-    func setAxFrame(_ windowId: OpaqueWindowId, _ topLeft: Point?, _ size: CGSize?) {
+    /// - Parameter isHidingInCorner: macOS is allowed to put the window higher than requested, see isPositionConstrainedByMacOs
+    func setAxFrame(_ windowId: OpaqueWindowId, _ topLeft: Point?, _ size: CGSize?, isHidingInCorner: Bool = false) {
         setFrameJobs.removeValue(forKey: windowId)?.cancel()
         guard let nativeWindowId = windowIdMapping.forward[windowId] else { return }
         setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable) { [axApp, frameChangeLatencyMs] window, job in
@@ -235,7 +236,7 @@ final class MacApp: AbstractApp {
             // Every refresh session re-layouts all the windows. Most of the time, nothing changes.
             // Skipping redundant writes saves AX round trips (that's a lot for apps that are slow at answering AX
             // requests), and the apps don't need to process no-op frame changes
-            guard let sizeToWrite = try appliedFrames.plan(nativeWindowId, window, topLeft, size, job) else { return }
+            guard let sizeToWrite = try appliedFrames.plan(nativeWindowId, window, topLeft, size, isHidingInCorner: isHidingInCorner, job) else { return }
             let knownSize = size ?? appliedFrames.knownSize(nativeWindowId)
             let currentRect = appliedFrames.knownRect(nativeWindowId)
             appliedFrames.forget(nativeWindowId) // The job might be cancelled in the middle
@@ -244,7 +245,7 @@ final class MacApp: AbstractApp {
                 try setFrame(window, topLeft, sizeToWrite.size, current: currentRect, job)
             }
             frameChangeLatencyMs.record(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6)
-            appliedFrames.remember(nativeWindowId, topLeft, size, knownSize: knownSize)
+            appliedFrames.remember(nativeWindowId, topLeft, size, knownSize: knownSize, isHidingInCorner: isHidingInCorner)
         }
     }
 
@@ -616,6 +617,18 @@ func shouldMoveBeforeResize(_ current: Rect, _ target: Rect) -> Bool {
     return movedFirst.intersection(stillCovered).area > resizedFirst.intersection(stillCovered).area
 }
 
+/// macOS keeps the title bar of a window reachable: a window that is asked to go below the bottom edge of the screen
+/// (that's what hiding in the corner does) ends up higher than requested, at the requested x.
+/// Without accounting for it, a hidden window never has the frame that AeroSpace applied: every session asks the app
+/// for the frame and applies the position again, and unhiding has to set the size (2 extra AX round trips)
+/// Only for AeroSpace's own hiding in the corner, and only as far as a title bar: otherwise, a window that the app or
+/// the user moved up right after hiding would be taken for where AeroSpace put it
+func isPositionConstrainedByMacOs(requested: Point, actual: Point) -> Bool {
+    abs(requested.x - actual.x) <= 1 && actual.y < requested.y - 1 && actual.y >= requested.y - maxTitleBarClampPx
+}
+
+private let maxTitleBarClampPx: CGFloat = 64
+
 // Some undocumented magic
 // References: https://github.com/koekeishiya/yabai/commit/3fe4c77b001e1a4f613c26f01ea68c0f09327f3a
 //             https://github.com/rxhanson/Rectangle/pull/285
@@ -649,10 +662,23 @@ private final class AppliedFrames {
         let appliedAt: UInt64
         var verifiedAt: UInt64
         var mightBeChangedExternally: Bool = false
+        /// Where the window ended up instead of `topLeft`. See isPositionConstrainedByMacOs
+        var constrainedTopLeft: Point? = nil
+        var isHidingInCorner: Bool = false
 
         func matches(_ rect: Rect) -> Bool {
-            (topLeft.map { abs($0.x - rect.topLeftX) <= 1 && abs($0.y - rect.topLeftY) <= 1 } ?? true) &&
-                (size.map { abs($0.width - rect.width) <= 1 && abs($0.height - rect.height) <= 1 } ?? true)
+            // Hiding in the corner doesn't change the size. A window that changed its size there must get it back
+            let expectedSize = size ?? (isHidingInCorner ? knownSize : nil)
+            return ((constrainedTopLeft ?? topLeft).map { abs($0.x - rect.topLeftX) <= 1 && abs($0.y - rect.topLeftY) <= 1 } ?? true) &&
+                (expectedSize.map { abs($0.width - rect.width) <= 1 && abs($0.height - rect.height) <= 1 } ?? true)
+        }
+
+        /// Only position-only requests (hiding in the corner) are checked: the window is where macOS allows it to
+        /// be, asking again doesn't change anything
+        func isConstrainedByMacOs(_ rect: Rect) -> Bool {
+            guard isHidingInCorner, let topLeft, size == nil, constrainedTopLeft == nil else { return false }
+            if let knownSize, abs(knownSize.width - rect.width) > 1 || abs(knownSize.height - rect.height) > 1 { return false }
+            return isPositionConstrainedByMacOs(requested: topLeft, actual: rect.topLeftCorner)
         }
     }
 
@@ -682,7 +708,7 @@ private final class AppliedFrames {
     /// The frame of the window, if AeroSpace knows it without asking the app
     func knownRect(_ windowId: UInt32) -> Rect? {
         guard let entry = entries[windowId], !entry.mightBeChangedExternally,
-              let topLeft = entry.topLeft, let size = entry.size ?? entry.knownSize else { return nil }
+              let topLeft = entry.constrainedTopLeft ?? entry.topLeft, let size = entry.size ?? entry.knownSize else { return nil }
         return Rect(topLeft: topLeft, size: size)
     }
 
@@ -690,21 +716,30 @@ private final class AppliedFrames {
         entries[windowId].flatMap { $0.mightBeChangedExternally ? nil : $0.knownSize }
     }
 
-    func remember(_ windowId: UInt32, _ topLeft: Point?, _ size: CGSize?, knownSize: CGSize?) {
+    func remember(_ windowId: UInt32, _ topLeft: Point?, _ size: CGSize?, knownSize: CGSize?, isHidingInCorner: Bool) {
         let now = DispatchTime.now().uptimeNanoseconds
-        entries[windowId] = Entry(topLeft: topLeft, size: size, knownSize: knownSize, appliedAt: now, verifiedAt: now)
+        entries[windowId] = Entry(
+            topLeft: topLeft, size: size, knownSize: knownSize, appliedAt: now, verifiedAt: now, isHidingInCorner: isHidingInCorner,
+        )
     }
 
     /// Returns nil if the requested frame is already applied. Otherwise, returns what needs to be written
-    func plan(_ windowId: UInt32, _ window: AXUIElement, _ topLeft: Point?, _ size: CGSize?, _ job: RunLoopJob) throws -> SizeToWrite? {
+    func plan(
+        _ windowId: UInt32, _ window: AXUIElement, _ topLeft: Point?, _ size: CGSize?, isHidingInCorner: Bool, _ job: RunLoopJob,
+    ) throws -> SizeToWrite? {
         guard let entry = entries[windowId] else { return SizeToWrite(size: size) }
         let now = DispatchTime.now().uptimeNanoseconds
-        if entry.topLeft == topLeft && entry.size == size {
+        // A clamped position is only fine for hiding in the corner. See isPositionConstrainedByMacOs
+        if entry.topLeft == topLeft && entry.size == size && entry.isHidingInCorner == isHidingInCorner {
             if !entry.mightBeChangedExternally && now - entry.verifiedAt < Self.trustPeriodNs { return nil }
-            if let actual = try getAxRect(window: window, job: job), entry.matches(actual) {
-                entries[windowId]?.verifiedAt = now
-                entries[windowId]?.mightBeChangedExternally = false
-                return nil
+            if let actual = try getAxRect(window: window, job: job) {
+                // The 'moved' notification of a slow app can arrive after the echo period, see isEcho
+                if entry.isConstrainedByMacOs(actual) { entries[windowId]?.constrainedTopLeft = actual.topLeftCorner }
+                if entry.matches(actual) || entry.isConstrainedByMacOs(actual) {
+                    entries[windowId]?.verifiedAt = now
+                    entries[windowId]?.mightBeChangedExternally = false
+                    return nil
+                }
             }
             return SizeToWrite(size: size)
         }
@@ -720,10 +755,13 @@ private final class AppliedFrames {
     func isEcho(_ windowId: UInt32, _ window: AXUIElement) -> Bool {
         guard let entry = entries[windowId] else { return false }
         if DispatchTime.now().uptimeNanoseconds - entry.appliedAt < Self.echoPeriodNs,
-           let actual = try? getAxRect(window: window, job: RunLoopJob(.nonCancellable)),
-           entry.matches(actual)
+           let actual = try? getAxRect(window: window, job: RunLoopJob(.nonCancellable))
         {
-            return true
+            if entry.matches(actual) { return true }
+            if entry.isConstrainedByMacOs(actual) {
+                entries[windowId]?.constrainedTopLeft = actual.topLeftCorner
+                return true
+            }
         }
         entries[windowId]?.mightBeChangedExternally = true
         return false
