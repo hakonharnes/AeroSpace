@@ -2,7 +2,28 @@ import AppKit
 import Common
 import Network
 
-func startUnixSocketServer() {
+@MainActor private var socketListener: NWListener? = nil
+
+@MainActor func startUnixSocketServer() {
+    listenOnSocket()
+    // macOS' tmp_cleaner deletes what in /tmp wasn't accessed, modified or changed for 3 days, and connecting to a unix
+    // socket doesn't count. AeroSpace usually runs for longer than that: touch the socket, recreate it if it's gone anyway
+    Task.startUnstructured {
+        while true {
+            try? await Task.sleep(for: .seconds(60 * 60))
+            keepSocketFile()
+        }
+    }
+}
+
+@MainActor private func keepSocketFile() {
+    if unsafe utimes(socketPath, nil) != 0 && errno == ENOENT {
+        listenOnSocket()
+    }
+}
+
+@MainActor private func listenOnSocket() {
+    socketListener?.cancel()
     try? FileManager.default.removeItem(atPath: socketPath)
     let params = NWParameters.tcp
     params.requiredLocalEndpoint = .unix(path: socketPath)
@@ -15,6 +36,7 @@ func startUnixSocketServer() {
         }
     }
     listener.start(queue: .global())
+    socketListener = listener
 }
 
 func toggleReleaseServerIfDebug(_ state: EnableCmdArgs.State) async {
