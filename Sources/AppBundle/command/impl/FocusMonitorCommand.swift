@@ -3,7 +3,7 @@ import Common
 
 struct FocusMonitorCommand: Command {
     let args: FocusMonitorCmdArgs
-    /*conforms*/ let shouldResetClosedWindowsCache = false
+    /*conforms*/ let shouldResetClosedWindowsCache = true // A window shown again must not pull the user back. See ClosedWindowsCacheTest
 
     func run(_ env: CmdEnv, _ io: CmdIo) -> BinaryExitCode {
         guard let target = args.resolveTargetOrReportError(env, io) else { return .fail }
