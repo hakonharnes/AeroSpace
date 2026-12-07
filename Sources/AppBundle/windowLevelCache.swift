@@ -72,4 +72,20 @@ extension Set<UInt32> {
         let existing = infos.compactMap { ($0[kCGWindowNumber] as? NSNumber)?.uint32Value }.toSet()
         return filter { existing.contains($0) }
     }
+
+    /// Whether each window that exists in WindowServer is on screen (ordered in). nil if WindowServer can't be asked
+    func onScreenStatusInWindowServer() -> [UInt32: Bool]? {
+        if isEmpty { return [:] }
+        var ids = unsafe map { unsafe UnsafeRawPointer(bitPattern: UInt($0)) }
+        guard let array = unsafe CFArrayCreate(nil, &ids, ids.count, nil),
+              let infos = CGWindowListCreateDescriptionFromArray(array) as? [NSDictionary],
+              !infos.isEmpty
+        else { return nil }
+        var result: [UInt32: Bool] = [:]
+        for info in infos {
+            guard let id = (info[kCGWindowNumber] as? NSNumber)?.uint32Value else { continue }
+            result[id] = (info[kCGWindowIsOnscreen] as? NSNumber)?.boolValue ?? false
+        }
+        return result
+    }
 }
