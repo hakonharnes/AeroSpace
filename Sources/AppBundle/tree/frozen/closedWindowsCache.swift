@@ -46,13 +46,24 @@ struct FrozenWorkspace: Sendable {
     closedWindowsCache = FrozenWorld(
         monitors: Monitor.all.map(FrozenMonitor.init),
         windowIds: allWindowIds,
+        focusedWorkspace: globalFocus.workspace.name,
     )
 }
 
-@MainActor func restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: Window) async throws -> Bool {
-    if !closedWindowsCache.windowIds.contains(newlyDetectedWindow.windowId) {
+@MainActor func restoreClosedWindowsCacheIfNeeded(
+    newlyDetectedWindow: Window,
+    anyDeadWindowLooksAlive: AnyDeadWindowLooksAlive = anyDeadWindowLooksAlive,
+) async throws -> Bool {
+    let world = closedWindowsCache
+    if !world.windowIds.contains(newlyDetectedWindow.windowId) {
         return false
     }
+    if isClosedWindowsCacheOutdated(world, newlyDetectedWindow, anyDeadWindowLooksAlive) {
+        resetClosedWindowsCache()
+        return false
+    }
+    // The other windows of this world that come back while it's restored are restored without asking again
+    closedWindowsCache.isBeingRestored = true
     let monitors = globalUnsortedMonitorInfos
     let topLeftCornerToMonitorInfo = monitors.grouped { $0.rect.topLeftCorner }
 
@@ -81,7 +92,81 @@ struct FrozenWorkspace: Sendable {
             .singleOrNil()?
             .setVisibleWorkspace(Workspace.get(byName: monitor.visibleWorkspace))
     }
+    // Every window of the world is back, really gone, or hidden by its app. Forget the world, so that the next death
+    // caches a fresh one. Otherwise a window that is hidden and shown again on the same workspace would keep the old
+    // world for good
+    if world.focusedWorkspace != nil, closedWindowsCache.windowIds == world.windowIds,
+       !anyDeadWindowLooksAlive(world, deadWindowIds(of: world, except: newlyDetectedWindow), newlyDetectedWindow)
+    {
+        resetClosedWindowsCache()
+    }
     return true
+}
+
+/// An app can hide a window and show the same window (the same window id) again later, e.g. the Raycast AI Chat
+/// window. To AeroSpace the window dies and comes back, like the windows behind the lock screen. Restoring the world
+/// cached when the window was hidden would pull the user back to where they were back then.
+///
+/// The cache is outdated if the user moved on to another workspace since, and nothing points to the lock screen: no
+/// other window of the cached world is dead while it still looks alive. Navigation commands reset the cache right
+/// away. This covers the native focus changes (cmd-tab, link clicks) too, which can't reset the cache themselves: an
+/// app gets activated when the screen unlocks, too (#1216)
+@MainActor private func isClosedWindowsCacheOutdated(
+    _ world: FrozenWorld,
+    _ newlyDetectedWindow: Window,
+    _ anyDeadWindowLooksAlive: AnyDeadWindowLooksAlive,
+) -> Bool {
+    guard let focusedWorkspace = world.focusedWorkspace, !world.isBeingRestored else { return false }
+    let topLeftCornerToMonitorInfo = globalUnsortedMonitorInfos.grouped { $0.rect.topLeftCorner }
+    let hasUserMovedOn = focusedWorkspace != globalFocus.workspace.name || world.monitors.contains { frozenMonitor in
+        topLeftCornerToMonitorInfo[frozenMonitor.topLeftCorner]?.singleOrNil()
+            .map { $0.visibleWorkspace.name != frozenMonitor.visibleWorkspace } ?? false
+    }
+    if !hasUserMovedOn { return false }
+    return !anyDeadWindowLooksAlive(world, deadWindowIds(of: world, except: newlyDetectedWindow), newlyDetectedWindow)
+}
+
+@MainActor private func deadWindowIds(of world: FrozenWorld, except window: Window) -> Set<OpaqueWindowId> {
+    world.windowIds.filter { $0 != window.windowId && Window.get(byId: $0) == nil }
+}
+
+/// Returns true if any of the dead windows still looks alive, or if it can't tell
+typealias AnyDeadWindowLooksAlive = @MainActor (_ world: FrozenWorld, _ deadWindowIds: Set<OpaqueWindowId>, _ newlyDetectedWindow: Window) -> Bool
+
+@MainActor func anyDeadWindowLooksAlive(_ world: FrozenWorld, _ deadWindowIds: Set<OpaqueWindowId>, _ newlyDetectedWindow: Window) -> Bool {
+    let apps = MacApp.allAppsMap.values
+    let dead = deadWindowIds.compactMap { id in
+        apps.lazy.compactMap { app in app.nativeWindowId(of: id).map { (id: id, nativeId: $0, app: app) } }.first
+    }
+    if dead.isEmpty { return false } // The apps of the dead windows quit
+    // The newly detected window exists for sure. It keeps WindowServer from answering nothing, which means "unknown"
+    guard let anchor = (newlyDetectedWindow as? MacWindow)?.nativeWindowId, !dead.contains(where: { $0.nativeId == anchor }),
+          let isOnScreen = dead.map(\.nativeId).toSet().union([anchor]).onScreenStatusInWindowServer()
+    else { return true }
+    let macosUnconventional = world.macosUnconventionalWindowIds
+    return dead.contains {
+        deadWindowLooksAlive(
+            isOnScreen: isOnScreen[$0.nativeId],
+            isAppHidden: $0.app.nsApp.isHidden,
+            wasMacosUnconventional: macosUnconventional.contains($0.id),
+        )
+    }
+}
+
+/// The lock screen hides windows from the accessibility API, but they stay where they were: on screen (a window of an
+/// invisible workspace sits in a screen corner) or in their hidden app (AeroSpace hides slow apps instead). A window
+/// that its app hid itself (Raycast AI Chat) is off screen while its app isn't hidden. It doesn't point to the lock
+/// screen. Native fullscreen windows are off screen on their own Space, count them to be safe
+/// - Parameter isOnScreen: nil if the window is gone from WindowServer
+func deadWindowLooksAlive(isOnScreen: Bool?, isAppHidden: Bool, wasMacosUnconventional: Bool) -> Bool {
+    guard let isOnScreen else { return false }
+    return isOnScreen || isAppHidden || wasMacosUnconventional
+}
+
+extension FrozenWorld {
+    var macosUnconventionalWindowIds: Set<OpaqueWindowId> {
+        monitors.flatMap(\.workspaces).flatMap(\.macosUnconventionalWindows).map(\.id).toSet()
+    }
 }
 
 @MainActor
