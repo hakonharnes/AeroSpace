@@ -69,4 +69,26 @@ extension Rect {
         // Width and height are clamped to 0 if the rects don't intersect
         return Rect(topLeftX: minX, topLeftY: minY, width: min(maxX, other.maxX) - minX, height: min(maxY, other.maxY) - minY)
     }
+
+    /// Where the window is in the free space of this rect: 0 at the left (top) edge, 0.5 centered, 1 at the right
+    /// (bottom) edge. A window that doesn't fit counts as aligned to the left (top) edge
+    func relativePosition(of window: Rect) -> Point {
+        Point(
+            x: relativeOffset(window.minX - minX, freeSpace: width - window.width),
+            y: relativeOffset(window.minY - minY, freeSpace: height - window.height),
+        )
+    }
+
+    /// The inverse of relativePosition. A window that moves to a monitor of another size stays centered if it was
+    /// centered, and stays at an edge if it was at that edge
+    func topLeftCorner(ofWindowSized size: CGSize, atRelativePosition position: Point) -> Point {
+        Point(
+            x: minX + position.x * max(width - size.width, 0),
+            y: minY + position.y * max(height - size.height, 0),
+        )
+    }
+}
+
+private func relativeOffset(_ offset: CGFloat, freeSpace: CGFloat) -> CGFloat {
+    freeSpace > 0 ? (offset / freeSpace).coerce(in: 0 ... 1) : 0
 }
