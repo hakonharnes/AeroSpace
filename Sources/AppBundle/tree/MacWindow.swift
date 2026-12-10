@@ -56,7 +56,9 @@ final class MacWindow: Window {
         allWindowsMap[windowId] = window
 
         try await debugWindowsIfRecording(window, .cancellable)
-        if try await !restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window) {
+        if try await restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window) {
+            await centerFloatingOnWindowDetected(restoredWindow: window)
+        } else {
             await runOnWindowDetected(ifConventional: window)
         }
         return window
@@ -107,6 +109,7 @@ final class MacWindow: Window {
             return
         }
         if !skipClosedWindowsCache { cacheClosedWindowIfNeeded() }
+        if let centeredOnWindowDetected { macApp.onCenteredWindowDeath(windowId, isFloating ? centeredOnWindowDetected : nil) }
         // A dying active tab hands its place in the tree to a sibling
         let heir = leaveTabGroupOnDeath()
         guard let parent = heir?.parent ?? unbindFromParentIfBound()?.parent else { return }
@@ -310,6 +313,7 @@ func onWindowDetected(_ env: CmdEnv, _ io: CmdIo, _ window: Window) async -> Int
     var lastExitCode = Int32ExitCode.succ
     for callback in config.onWindowDetected where await callback.matches(window) {
         lastExitCode = await callback.run.run(env.withWindowId(window.windowId), io)
+        rememberCenterFloating(callback, window)
         if !callback.checkFurtherCallbacks {
             return lastExitCode
         }

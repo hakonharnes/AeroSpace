@@ -173,6 +173,7 @@ func refreshModel_nonCancellable() async {
         await checkOnFocusChangedCallbacks_nonCancellable()
         normalizeContainers()
     }
+    ShownAgainWindowCenterer.updateFocusedArea()
 }
 
 @MainActor

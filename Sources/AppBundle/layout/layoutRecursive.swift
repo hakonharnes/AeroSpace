@@ -81,9 +81,13 @@ extension Window {
         let workspace = context.workspace
         let currentMonitor = windowRect?.center.monitorApproximation
         if let currentMonitor, let windowRect, workspace != currentMonitor.visibleWorkspace {
-            let position = currentMonitor.visibleRect.relativePosition(of: windowRect)
-            let workspaceRect = workspace.workspaceMonitorInfo.visibleRect
-            setAxFrame(workspaceRect.topLeftCorner(ofWindowSized: windowRect.size, atRelativePosition: position), nil)
+            if let frame = centeredOnWindowDetected?.frame(in: workspace.workspaceMonitorInfo.visibleRectPaddedByOuterGaps) {
+                setAxFrame(frame.topLeftCorner, frame.size)
+            } else {
+                let position = currentMonitor.visibleRect.relativePosition(of: windowRect)
+                let workspaceRect = workspace.workspaceMonitorInfo.visibleRect
+                setAxFrame(workspaceRect.topLeftCorner(ofWindowSized: windowRect.size, atRelativePosition: position), nil)
+            }
         }
         if isFullscreen {
             layoutFullscreen(context)
