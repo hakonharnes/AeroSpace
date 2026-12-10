@@ -5,6 +5,8 @@ import Common
 final class TestWindow: Window, CustomStringConvertible {
     private var _rect: Rect?
     var isMacosFullscreenForTest = false
+    /// The app doesn't let the window get smaller
+    var minSizeForTest: CGSize = .zero
 
     @MainActor
     private init(_ id: OpaqueWindowId, _ parent: NonLeafTreeNodeObject, _ adaptiveWeight: CGFloat, _ rect: Rect?) {
@@ -28,6 +30,9 @@ final class TestWindow: Window, CustomStringConvertible {
         TestApp.shared.focusedWindow = self
     }
 
+    var isHiddenInCornerForTest = false
+    override var isHiddenInCorner: Bool { isHiddenInCornerForTest }
+
     override func closeAxWindow() {
         unbindFromParent()
     }
@@ -44,8 +49,8 @@ final class TestWindow: Window, CustomStringConvertible {
         _rect = Rect(
             topLeftX: topLeft?.x ?? old.topLeftX,
             topLeftY: topLeft?.y ?? old.topLeftY,
-            width: size?.width ?? old.width,
-            height: size?.height ?? old.height,
+            width: max(size?.width ?? old.width, minSizeForTest.width),
+            height: max(size?.height ?? old.height, minSizeForTest.height),
         )
     }
 

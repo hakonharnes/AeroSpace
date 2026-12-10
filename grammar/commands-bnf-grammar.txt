@@ -10,6 +10,8 @@ aerospace -h;
 
     balance-sizes [--workspace <workspace>]
 
+    | center-floating [--width <size>|--height <size>|--aspect-ratio <aspect_ratio>|--window-id <window_id>]...
+
     | close [--quit-if-last-window|--window-id <window_id>]...
 
     | close-all-windows-but-current [--quit-if-last-window]
@@ -125,6 +127,8 @@ aerospace -h;
 <workspace> ::= {{{ aerospace list-workspaces --monitor all --empty no }}};
 <number> ::= {{{ true }}};
 <monitor_pattern> ::= {{{ true }}};
+<size> ::= {{{ true }}};
+<aspect_ratio> ::= {{{ true }}};
 <layouts> ::= h_tiles|v_tiles|h_accordion|v_accordion|tiles|accordion|horizontal|vertical|tiling|floating;
 
 <list_workspaces1_flag> ::= --visible [no] | --empty [no] | --format <output_format> | --format <output_format> | --count | --json;

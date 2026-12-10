@@ -5,7 +5,8 @@ final class MacWindow: Window {
     let macApp: MacApp
     /// Set when the window is a native tab (or a stacked window) of other windows. See tabGroups.swift
     var tabGroup: TabGroup? = nil
-    private var prevUnhiddenProportionalPositionInsideWorkspaceRect: Point?
+    /// See Rect.relativePosition. nil if the window isn't hidden in the corner
+    private var prevUnhiddenRelativePosition: Point?
     private var sizeWhenHidden: CGSize?
 
     @MainActor private init(
@@ -55,7 +56,9 @@ final class MacWindow: Window {
         allWindowsMap[windowId] = window
 
         try await debugWindowsIfRecording(window, .cancellable)
-        if try await !restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window) {
+        if try await restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window) {
+            await centerFloatingOnWindowDetected(restoredWindow: window)
+        } else {
             await runOnWindowDetected(ifConventional: window)
         }
         return window
@@ -106,6 +109,7 @@ final class MacWindow: Window {
             return
         }
         if !skipClosedWindowsCache { cacheClosedWindowIfNeeded() }
+        if let centeredOnWindowDetected { macApp.onCenteredWindowDeath(windowId, isFloating ? centeredOnWindowDetected : nil) }
         // A dying active tab hands its place in the tree to a sibling
         let heir = leaveTabGroupOnDeath()
         guard let parent = heir?.parent ?? unbindFromParentIfBound()?.parent else { return }
@@ -164,11 +168,8 @@ final class MacWindow: Window {
             guard let windowRect = if let knownRect { knownRect } else { try await getAxRect(.cancellable) } else { return }
             // Check for isHiddenInCorner for the second time because of the suspension point above
             if !isHiddenInCorner {
-                let topLeftCorner = windowRect.topLeftCorner
                 let monitorRect = windowRect.center.monitorApproximation.rect // Similar to layoutFloatingWindow. Non idempotent
-                let absolutePoint = topLeftCorner - monitorRect.topLeftCorner
-                prevUnhiddenProportionalPositionInsideWorkspaceRect =
-                    Point(x: absolutePoint.x / monitorRect.width, y: absolutePoint.y / monitorRect.height)
+                prevUnhiddenRelativePosition = monitorRect.relativePosition(of: windowRect)
                 sizeWhenHidden = knownRect == nil ? windowRect.size : nil
                 if isFloating {
                     lastFloatingSize = windowRect.size
@@ -197,7 +198,7 @@ final class MacWindow: Window {
 
     @MainActor
     func unhideFromCorner() {
-        guard let prevUnhiddenProportionalPositionInsideWorkspaceRect else { return }
+        guard let prevUnhiddenRelativePosition else { return }
         guard let nodeWorkspace else { return } // hiding only makes sense for workspace windows
         guard let parent else { return }
 
@@ -205,27 +206,20 @@ final class MacWindow: Window {
             // Just a small optimization to avoid unnecessary AX calls for non floating windows
             // Tiling windows should be unhidden with layoutRecursive anyway
             case .floatingWindow:
-                let workspaceRect = nodeWorkspace.workspaceMonitorInfo.rect
-                var newX = workspaceRect.topLeftX + workspaceRect.width * prevUnhiddenProportionalPositionInsideWorkspaceRect.x
-                var newY = workspaceRect.topLeftY + workspaceRect.height * prevUnhiddenProportionalPositionInsideWorkspaceRect.y
                 // todo we probably should replace lastFloatingSize with proper floating window sizing
                 // https://github.com/nikitabobko/AeroSpace/issues/1519
-                let windowWidth = lastFloatingSize?.width ?? 0
-                let windowHeight = lastFloatingSize?.height ?? 0
-                newX = newX.coerce(in: workspaceRect.minX ... max(workspaceRect.minX, workspaceRect.maxX - windowWidth))
-                newY = newY.coerce(in: workspaceRect.minY ... max(workspaceRect.minY, workspaceRect.maxY - windowHeight))
-
-                setAxFrame(Point(x: newX, y: newY), nil)
+                let workspaceRect = nodeWorkspace.workspaceMonitorInfo.rect
+                setAxFrame(workspaceRect.topLeftCorner(ofWindowSized: lastFloatingSize ?? .zero, atRelativePosition: prevUnhiddenRelativePosition), nil)
             case .macosNativeFullscreenWindow, .macosNativeHiddenAppWindow, .macosNativeMinimizedWindow,
                  .macosPopupWindow, .tiling, .rootTilingContainer, .shimContainerRelation: break
         }
 
-        self.prevUnhiddenProportionalPositionInsideWorkspaceRect = nil
+        self.prevUnhiddenRelativePosition = nil
         self.sizeWhenHidden = nil
     }
 
     override var isHiddenInCorner: Bool {
-        prevUnhiddenProportionalPositionInsideWorkspaceRect != nil
+        prevUnhiddenRelativePosition != nil
     }
 
     override func getAxSize(_ cm: CancellationMode) async throws -> CGSize? {
@@ -319,6 +313,7 @@ func onWindowDetected(_ env: CmdEnv, _ io: CmdIo, _ window: Window) async -> Int
     var lastExitCode = Int32ExitCode.succ
     for callback in config.onWindowDetected where await callback.matches(window) {
         lastExitCode = await callback.run.run(env.withWindowId(window.windowId), io)
+        rememberCenterFloating(callback, window)
         if !callback.checkFurtherCallbacks {
             return lastExitCode
         }
