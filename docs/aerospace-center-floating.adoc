@@ -1,0 +1,68 @@
+= aerospace-center-floating(1)
+include::util/man-attributes.adoc[]
+:manname: aerospace-center-floating
+// tag::purpose[]
+:manpurpose: Center the focused floating window on its monitor, and optionally resize it
+// end::purpose[]
+
+// =========================================================== Synopsis
+== Synopsis
+[verse]
+// tag::synopsis[]
+aerospace center-floating [-h|--help] [--window-id <window-id>] [--width <size>] [--height <size>]
+aerospace center-floating [-h|--help] [--window-id <window-id>] (--width <size>|--height <size>) --aspect-ratio <width>:<height>
+
+// end::synopsis[]
+
+// =========================================================== Description
+== Description
+
+// tag::body[]
+{manpurpose}
+
+The window is centered in the area of the monitor that tiling windows use: the monitor without the menu bar, the Dock and the outer gaps.
+
+`<size>` is a number of points (`900`), or a percentage of that area (`80%`).
+The window is never made bigger than the area.
+
+The command can be used in `on-window-detected` callback to decide the size and the position of a window that otherwise opens wherever its app likes.
+Percentages make the window look the same on every monitor:
+
+[source,toml]
+----
+on-window-detected = [
+    {
+        if = 'test %{app-bundle-id} = com.raycast.macos && test %{window-title} = "AI Chat"',
+        run = ['layout floating', 'center-floating --height 80% --aspect-ratio 4:3'],
+    },
+]
+----
+
+Some apps hide a window instead of closing it, and show the same window again later.
+AeroSpace puts such a window back where it was without running `on-window-detected` if nothing else has changed in the meantime.
+`center-floating` is applied even then, and when the window is moved to another monitor, unless it's a part of `&&`, `||` or `|`.
+
+The command fails if the window is not floating, or if it's on an invisible workspace.
+
+// =========================================================== Options
+include::./util/conditional-options-header.adoc[]
+
+-h, --help:: Print help
+
+--width <size>::
+Change the width of the window
+
+--height <size>::
+Change the height of the window
+
+--aspect-ratio <width>:<height>::
+Calculate the other dimension from `--width` or `--height`, e.g. `4:3`.
+If the window doesn't fit, it's made smaller in both dimensions
+
+--window-id <window-id>::
+include::./util/window-id-flag-desc.adoc[]
+
+// end::body[]
+
+// =========================================================== Footer
+include::util/man-footer.adoc[]

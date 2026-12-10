@@ -23,6 +23,7 @@ final class MacApp: AbstractApp {
     /// Opaque ids of windows that are known to have native tabs. See nonidempotentNativeTabSwapHeuristic
     private var nativeTabGroupIds: Set<OpaqueWindowId> = []
     private var windowIdMapping = BiDictionary<OpaqueWindowId, UInt32>()
+    private var shownAgainWindowCenterer: ShownAgainWindowCenterer? = nil
     @MainActor private static var focusJob: RunLoopJob? = nil
 
     // NSRunningApplication.localizedName is a LaunchServices round trip (~0.2ms). The tray menu asks the name of the
@@ -245,6 +246,13 @@ final class MacApp: AbstractApp {
             frameChangeLatencyMs.record(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6)
             appliedFrames.remember(nativeWindowId, topLeft, size, knownSize: knownSize, isHidingInCorner: isHidingInCorner)
         }
+    }
+
+    /// - Parameter args: how on-window-detected centered the window. nil if it must not be centered when it's shown again
+    @MainActor func onCenteredWindowDeath(_ windowId: OpaqueWindowId, _ args: CenterFloatingCmdArgs?) {
+        guard thread != nil, let nativeWindowId = windowIdMapping.forward[windowId] else { return }
+        if args != nil && shownAgainWindowCenterer == nil { shownAgainWindowCenterer = .start(nsApp) }
+        shownAgainWindowCenterer?.onWindowDeath(nativeWindowId, args)
     }
 
     func setAxFrameForTermination(_ windowId: OpaqueWindowId, _ topLeft: Point?, _ size: CGSize?) {
@@ -534,6 +542,8 @@ final class MacApp: AbstractApp {
         setFrameJobs = [:]
         thread?.runInLoopAsync(job: RunLoopJob(.nonCancellable)) { job in CFRunLoopStop(CFRunLoopGetCurrent()) }
         thread = nil // Disallow all future job submissions
+        shownAgainWindowCenterer?.stop()
+        shownAgainWindowCenterer = nil
     }
 
     private func withWindow<T>(
