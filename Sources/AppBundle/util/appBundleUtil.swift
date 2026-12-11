@@ -39,6 +39,8 @@ private struct AppServerTerminationHandler: TerminationHandler {
         unhideAllAppsHiddenByAeroSpace()
         // Make all windows fullscreen before Quit
         for window in MacWindow.allWindowsMap.values {
+            // AeroSpace never moves popups (menu bar replacements, panels, Quick Look). Centering them breaks them
+            if window.parent is MacosPopupWindowsContainer { continue }
             // makeAllWindowsVisibleAndRestoreSize may be invoked when something went wrong (e.g. some windows are unbound)
             // that's why it's not allowed to use `.parent` call in here
             let monitor = window.macApp.getAxRectForTermination(window.windowId)?.center.monitorApproximation ?? mainMonitorInfo
