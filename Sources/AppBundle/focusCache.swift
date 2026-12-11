@@ -25,11 +25,14 @@ import Common
     }
     if nativeFocused?.windowId != lastKnownNativeFocusedWindowId {
         if let nativeFocused, deferJumpToInvisibleWorkspace, nativeFocused.isOnInvisibleWorkspace {
+            // Not synced until applyDeferredNativeFocus. The session can be cancelled before it gets there, and
+            // another session can run meanwhile. Both must see the focus change, or the jump is lost until the native
+            // focus changes again (e.g. a link click activates the browser, and AeroSpace stays on the old workspace)
             deferred = nativeFocused
         } else {
             syncNativeFocus(nativeFocused)
+            lastKnownNativeFocusedWindowId = nativeFocused?.windowId
         }
-        lastKnownNativeFocusedWindowId = nativeFocused?.windowId
     }
     (nativeFocused?.app as? MacApp)?.lastFocusedNativeWindowOpaqueId = nativeFocused?.windowId
     return deferred
@@ -85,6 +88,7 @@ struct NativeFocusSnapshot: Equatable {
     if window.isOnInvisibleWorkspace { // Re-check. GC could change the tree
         syncNativeFocus(window)
     }
+    lastKnownNativeFocusedWindowId = window.windowId
 }
 
 @MainActor private func syncNativeFocus(_ nativeFocused: Window?) {
