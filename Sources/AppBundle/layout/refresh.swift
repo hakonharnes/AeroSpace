@@ -20,8 +20,10 @@ func scheduleCancellableCompleteRefreshSession(
         safetyNetRefreshTask?.cancel() // The complete refresh makes it redundant
         safetyNetRefreshTask = nil
     }
+    let prev = activeRefreshTask
     activeRefreshTask = Task.startUnstructured { @MainActor in
-        try checkCancellation()
+        _ = await prev?.result
+        try checkCancellation(.cancellable)
         await runHeavyCompleteRefreshSession(
             event,
             assumeCancellable: true,
@@ -38,7 +40,7 @@ private func scheduleSafetyNetRefresh() {
     safetyNetRefreshTask?.cancel()
     safetyNetRefreshTask = Task.startUnstructured { @MainActor in
         try await Task.sleep(for: .seconds(1))
-        try checkCancellation()
+        try checkCancellation(.cancellable)
         safetyNetRefreshTask = nil
         if TrayMenuModel.shared.isEnabled {
             scheduleCancellableCompleteRefreshSession(.safetyNetRefresh)
@@ -110,7 +112,6 @@ func runLightSession<T>(
     defer { signposter.endInterval(#function, state) }
     if !isReadOnly { // Read-only sessions don't schedule a new complete refresh. Don't cancel the active one
         activeRefreshTask?.cancel() // Give priority to runSession
-        activeRefreshTask = nil
     }
     return try await $refreshSessionEvent.withValue(event) {
         let focusBeforeSync = globalFocus
@@ -194,21 +195,23 @@ private func garbageCollectWindowsMissingInWindowServer() {
 private func refresh(onlyApp app: MacApp, deferredNativeFocus: Window?) async throws -> Bool {
     let windowsCountBefore = MacWindow.allWindowsMap.count
     var treeChanged = false
-    let windows: [OpaqueWindowId: WindowLifeStatus]
+    let refreshed: ResOrTimeout<[OpaqueWindowId: WindowLifeStatus]>
     do {
-        windows = try await app.refreshAndGetAliveWindowIds(frontmostAppBundleId: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+        refreshed = try await app.refreshAndGetAliveWindowIds(frontmostAppBundleId: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
     } catch {
         if deferredNativeFocus != nil { forgetLastKnownNativeFocusedWindow() } // Let the next session retry the sync
         throw error
     }
-    for window in MacWindow.allWindows where window.macApp == app && windows[window.windowId] == nil {
+    // The app didn't answer in time. Its windows are not dead, the safety net refresh asks again
+    let windows = refreshed.valueOrNilIfTimeout
+    for window in MacWindow.allWindows where window.macApp == app && windows != nil && windows?[window.windowId] == nil {
         window.lifeStatus = .dead
         window.garbageCollect(skipClosedWindowsCache: false)
         treeChanged = true
     }
     if let deferredNativeFocus { applyDeferredNativeFocus(deferredNativeFocus) }
-    for (windowId, lifeStatus) in windows {
-        try await MacWindow.getOrRegister(windowId: windowId, macApp: app).lifeStatus = lifeStatus
+    for (windowId, lifeStatus) in windows ?? [:] {
+        try await MacWindow.getOrRegister(windowId: windowId, macApp: app)?.lifeStatus = lifeStatus
     }
     Workspace.garbageCollectUnusedWorkspaces()
     return treeChanged || MacWindow.allWindowsMap.count != windowsCountBefore || deferredNativeFocus != nil
@@ -218,7 +221,7 @@ private func refresh(onlyApp app: MacApp, deferredNativeFocus: Window?) async th
 @MainActor
 private func refresh(deferredNativeFocus: Window?, layoutEagerly: Bool) async throws -> Bool {
     // Garbage collect terminated apps and windows before working with all windows
-    let mapping: [MacApp: [OpaqueWindowId: WindowLifeStatus]]
+    let mapping: [MacApp: ResOrTimeout<[OpaqueWindowId: WindowLifeStatus]>]
     var treeChanged = false
     do {
         mapping = try await MacApp.refreshAllAndGetAliveWindowIds(frontmostAppBundleId: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) { app, windows in
@@ -238,11 +241,12 @@ private func refresh(deferredNativeFocus: Window?, layoutEagerly: Bool) async th
         if deferredNativeFocus != nil { forgetLastKnownNativeFocusedWindow() } // Let the next session retry the sync
         throw error
     }
-    let aliveWindowIds = mapping.values.flatMap(\.keys).toSet()
+    let aliveWindowIds = mapping.values.compactMap(\.valueOrNilIfTimeout).flatMap(\.keys).toSet()
+    let timedOutApps = mapping.filter { $0.value == .timeout }.keys.toSet()
 
     let windowsCountBefore = MacWindow.allWindowsMap.count
     for window in MacWindow.allWindows {
-        if !aliveWindowIds.contains(window.windowId) {
+        if !aliveWindowIds.contains(window.windowId) && !timedOutApps.contains(window.macApp) {
             window.lifeStatus = .dead
             window.garbageCollect(skipClosedWindowsCache: false)
             treeChanged = true
@@ -251,8 +255,8 @@ private func refresh(deferredNativeFocus: Window?, layoutEagerly: Bool) async th
     // Sync the native focus only after dead windows are garbage collected. See updateFocusCache
     if let deferredNativeFocus { applyDeferredNativeFocus(deferredNativeFocus) }
     for (app, windows) in mapping {
-        for (windowId, lifeStatus) in windows {
-            try await MacWindow.getOrRegister(windowId: windowId, macApp: app).lifeStatus = lifeStatus
+        for (windowId, lifeStatus) in windows.valueOrNilIfTimeout ?? [:] {
+            try await MacWindow.getOrRegister(windowId: windowId, macApp: app)?.lifeStatus = lifeStatus
         }
     }
 
@@ -347,7 +351,7 @@ private func layoutWorkspaces() async throws {
     let invisibleWindows = Workspace.all.filter { !$0.isVisible }.flatMap { $0.allLeafWindowsRecursive.map { $0 as! MacWindow } } // todo as!
     let cornerWindows = hideAppsOfInvisibleWorkspaces(invisibleWindows)
     let toHide = HideRequests(cornerWindows.map { window in
-        let corner = window.nodeWorkspace.flatMap { monitorToOptimalHideCorner[$0.workspaceMonitorInfo.rect.topLeftCorner] } ?? .bottomRightCorner
+        let corner = window.nodeWorkspace?.nodeMonitorInfo.flatMap { monitorToOptimalHideCorner[$0.rect.topLeftCorner] } ?? .bottomRightCorner
         return (window, corner)
     })
     try await withThrowingTaskGroup(of: Void.self) { group in

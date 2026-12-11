@@ -80,6 +80,9 @@ struct PersistedLayoutTest {
         guard case .container(let c) = wsA.rootTilingNode.children[1] else { Issue.record("container expected"); return }
         assertEquals(c.orientation, .v)
         assertEquals(c.children.count, 1) // Window 3 is dropped
+        assertEquals(c.childIndicesInMruOrder, [0]) // The indices of the dropped windows are dropped too
+        assertEquals(wsA.rootTilingNode.childIndicesInMruOrder.first, 0) // Window 1 is focused
+        assertEquals(wsA.mostRecentWindowId, w1.id)
         assertEquals(takePersistedOpaqueWindowId(101, pid: 7), w1.id)
         assertEquals(takePersistedOpaqueWindowId(104, pid: 7), wsA.floatingWindows.singleOrNil()?.id)
         let wsB = try #require(workspaces.first { $0.name == "b" })

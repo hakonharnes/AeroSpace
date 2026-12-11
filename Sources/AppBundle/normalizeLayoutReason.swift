@@ -1,6 +1,5 @@
 import Common
 
-
 @MainActor func normalizeLayoutReason(onlyApp: MacApp? = nil) async throws {
     func ofTheApp(_ window: Window) -> Bool { onlyApp == nil || window.app.pid == onlyApp?.pid }
     let workspaceWindows = Workspace.all.map { ($0, $0.allLeafWindowsRecursive.filter(ofTheApp)) }
@@ -8,8 +7,9 @@ import Common
     // Query all the windows concurrently. Windows of different apps are served by different AX threads,
     // querying them workspace by workspace makes every refresh session slower
     // https://github.com/nikitabobko/AeroSpace/issues/1615
+    let cm = CancellationMode.cancellable
     let allWindows = workspaceWindows.flatMap { $0.1 } + minimizedWindows
-    let allStates = try await allWindows.mapConcurrently { try await $0.getMacosWindowNativeState(.cancellable) }
+    let allStates = try await allWindows.mapConcurrentlyOnMain(cm) { try await $0.getMacosWindowNativeState(cm) }
     var states: [OpaqueWindowId: MacosWindowNativeState] = [:]
     for (window, state) in zip(allWindows, allStates) {
         states[window.windowId] = state
@@ -26,9 +26,10 @@ import Common
         let popup = (node as! MacWindow)
         // Popups are re-checked because they might have become windows, a level change is one way to become one
         let windowLevel = try await popup.getWindowLevel(.cancellable, fresh: true)
-        if try await popup.isWindowHeuristic(windowLevel, .cancellable) {
-            try await popup.relayoutWindow(on: globalFocus.workspace, .cancellable)
-            await runOnWindowDetected(ifConventional: popup)
+        if try await popup.isWindowHeuristic(windowLevel, .cancellable) == .succ(true) {
+            if case .succ = try await popup.relayoutWindow(on: globalFocus.workspace, .cancellable) {
+                await runOnWindowDetected(ifConventional: popup)
+            }
         }
     }
 }
@@ -71,14 +72,18 @@ import Common
     _ cm: CancellationMode,
 ) async throws {
     window.layoutReason = .standard
+    var relayoutResult: ResOrTimeout<Void> = .succ(())
     switch prevParentKind {
         case .floatingWindowsContainer:
             window.bindAsFloatingWindow(to: workspace)
         case .tilingContainer:
-            try await window.relayoutWindow(on: workspace, cm, forceTile: true)
+            relayoutResult = try await window.relayoutWindow(on: workspace, cm, forceTile: true)
         case .macosPopupWindowsContainer: // Since the window was minimized/fullscreened it was mistakenly detected as popup. Relayout the window
-            try await window.relayoutWindow(on: workspace, cm)
+            relayoutResult = try await window.relayoutWindow(on: workspace, cm)
         case .macosMinimizedWindowsContainer, .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer: // wtf case, should never be possible. But If encounter it, let's just re-layout window
-            try await window.relayoutWindow(on: workspace, cm)
+            relayoutResult = try await window.relayoutWindow(on: workspace, cm)
+    }
+    if case .timeout = relayoutResult {
+        window.layoutReason = .macos(prevParentKind: prevParentKind)
     }
 }

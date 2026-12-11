@@ -140,10 +140,13 @@ private struct PersistedLayout: Codable {
 
     @MainActor func toFrozenWorld() -> FrozenWorld {
         var windowIds: Set<OpaqueWindowId> = []
+        var nativeToOpaque: [UInt32: OpaqueWindowId] = [:]
         func frozen(_ window: PersistedWindow) -> FrozenWindow {
-            let id = OpaqueWindowId.nextUniqId()
+            // Without experimental-native-tabs, the id of a window is its macOS window id. See MacApp.opaqueWindowId(of:)
+            let id = experimentalNativeTabs ? OpaqueWindowId.nextUniqId() : OpaqueWindowId(UInt64(window.id))
             persistedOpaqueWindowIds[window.id] = (id, window.pid)
             windowIds.insert(id)
+            nativeToOpaque[window.id] = id
             return FrozenWindow(id: id, weight: window.weight)
         }
         func frozen(_ container: PersistedContainer) -> FrozenContainer {
@@ -154,6 +157,7 @@ private struct PersistedLayout: Codable {
                         case .container(let c): .container(frozen(c))
                     }
                 },
+                childIndicesInMruOrder: container.childIndicesInMruOrder ?? [],
                 layout: container.layout,
                 orientation: container.orientation,
                 weight: container.weight,
@@ -163,11 +167,15 @@ private struct PersistedLayout: Codable {
         var frozenMonitors: [FrozenMonitor] = []
         for monitor in monitors {
             let workspaces = workspaces.filter { $0.monitor.topLeftCorner == monitor.topLeftCorner }.map {
-                FrozenWorkspace(
+                let rootTilingNode = frozen($0.rootTilingNode)
+                let floatingWindows = $0.floatingWindows.map(frozen)
+                let macosUnconventionalWindows = $0.macosUnconventionalWindows.map(frozen)
+                return FrozenWorkspace(
                     name: $0.name,
-                    rootTilingNode: frozen($0.rootTilingNode),
-                    floatingWindows: $0.floatingWindows.map(frozen),
-                    macosUnconventionalWindows: $0.macosUnconventionalWindows.map(frozen),
+                    rootTilingNode: rootTilingNode,
+                    floatingWindows: floatingWindows,
+                    macosUnconventionalWindows: macosUnconventionalWindows,
+                    mostRecentWindowId: $0.mostRecentWindowId.flatMap { nativeToOpaque[$0] },
                 )
             }
             frozenMonitors.append(FrozenMonitor(
@@ -196,6 +204,8 @@ private struct PersistedWorkspace: Codable {
     let rootTilingNode: PersistedContainer
     let floatingWindows: [PersistedWindow]
     let macosUnconventionalWindows: [PersistedWindow]
+    /// macOS window id. Absent in the files of older versions
+    let mostRecentWindowId: UInt32?
 
     @MainActor init(_ workspace: Workspace, _ nativeIdOf: NativeIdResolver) {
         let frozen = FrozenWorkspace(workspace)
@@ -204,6 +214,7 @@ private struct PersistedWorkspace: Codable {
         rootTilingNode = PersistedContainer(frozen.rootTilingNode, nativeIdOf)
         floatingWindows = frozen.floatingWindows.compactMap { PersistedWindow($0, nativeIdOf) }
         macosUnconventionalWindows = frozen.macosUnconventionalWindows.compactMap { PersistedWindow($0, nativeIdOf) }
+        mostRecentWindowId = frozen.mostRecentWindowId.flatMap { nativeIdOf($0)?.id }
     }
 
     var allWindowIds: [UInt32] { rootTilingNode.allWindowIds + floatingWindows.map(\.id) + macosUnconventionalWindows.map(\.id) }
@@ -216,17 +227,27 @@ private enum PersistedTreeNode: Codable {
 
 private struct PersistedContainer: Codable {
     let children: [PersistedTreeNode]
+    /// Indices in `children`, the most recently used child first. Absent in the files of older versions
+    let childIndicesInMruOrder: [Int]?
     let layout: Layout
     let orientation: Orientation
     let weight: CGFloat
 
     @MainActor init(_ container: FrozenContainer, _ nativeIdOf: NativeIdResolver) {
-        children = container.children.compactMap {
-            switch $0 {
+        var newIndices: [Int: Int] = [:] // Windows that can't be persisted are dropped, the indices shift
+        var children: [PersistedTreeNode] = []
+        for (index, child) in container.children.enumerated() {
+            let persisted: PersistedTreeNode? = switch child {
                 case .window(let w): PersistedWindow(w, nativeIdOf).map { .window($0) }
                 case .container(let c): .container(PersistedContainer(c, nativeIdOf))
             }
+            if let persisted {
+                newIndices[index] = children.count
+                children.append(persisted)
+            }
         }
+        self.children = children
+        childIndicesInMruOrder = container.childIndicesInMruOrder.compactMap { newIndices[$0] }
         layout = container.layout
         orientation = container.orientation
         weight = container.weight
@@ -266,8 +287,15 @@ extension FrozenMonitor {
 }
 
 extension FrozenWorkspace {
-    init(name: String, rootTilingNode: FrozenContainer, floatingWindows: [FrozenWindow], macosUnconventionalWindows: [FrozenWindow]) {
+    init(
+        name: String,
+        rootTilingNode: FrozenContainer,
+        floatingWindows: [FrozenWindow],
+        macosUnconventionalWindows: [FrozenWindow],
+        mostRecentWindowId: OpaqueWindowId?,
+    ) {
         self.name = name
+        self.mostRecentWindowId = mostRecentWindowId
         self.rootTilingNode = rootTilingNode
         self.floatingWindows = floatingWindows
         self.macosUnconventionalWindows = macosUnconventionalWindows
@@ -275,8 +303,9 @@ extension FrozenWorkspace {
 }
 
 extension FrozenContainer {
-    init(children: [FrozenTreeNode], layout: Layout, orientation: Orientation, weight: CGFloat) {
+    init(children: [FrozenTreeNode], childIndicesInMruOrder: [Int], layout: Layout, orientation: Orientation, weight: CGFloat) {
         self.children = children
+        self.childIndicesInMruOrder = childIndicesInMruOrder
         self.layout = layout
         self.orientation = orientation
         self.weight = weight

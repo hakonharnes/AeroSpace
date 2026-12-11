@@ -28,7 +28,7 @@ final class MacWindow: Window {
 
     @MainActor
     @discardableResult
-    static func getOrRegister(windowId: OpaqueWindowId, macApp: MacApp) async throws -> MacWindow {
+    static func getOrRegister(windowId: OpaqueWindowId, macApp: MacApp) async throws -> MacWindow? {
         if let existing = allWindowsMap[windowId] { return existing }
         let rect = try await macApp.getAxRect(windowId, .cancellable)
         // A new native tab appears at exactly the frame of the window it's a tab of. It takes that window's place
@@ -48,6 +48,7 @@ final class MacWindow: Window {
             window: nil,
             .cancellable,
         )
+        guard let data = data.valueOrNilIfTimeout else { return nil }
 
         // atomic synchronous section
         if let existing = allWindowsMap[windowId] { return existing }
@@ -73,11 +74,11 @@ final class MacWindow: Window {
     //     return "Window(\(description))"
     // }
 
-    func isWindowHeuristic(_ windowLevel: MacOsWindowLevel?, _ cm: CancellationMode) async throws -> Bool { // todo cache
+    func isWindowHeuristic(_ windowLevel: MacOsWindowLevel?, _ cm: CancellationMode) async throws -> ResOrTimeout<Bool> { // todo cache
         try await macApp.isWindowHeuristic(windowId, windowLevel, cm)
     }
 
-    func isDialogHeuristic(_ windowLevel: MacOsWindowLevel?, _ cm: CancellationMode) async throws -> Bool { // todo cache
+    func isDialogHeuristic(_ windowLevel: MacOsWindowLevel?, _ cm: CancellationMode) async throws -> ResOrTimeout<Bool> { // todo cache
         try await macApp.isDialogHeuristic(windowId, windowLevel, cm)
     }
 
@@ -162,8 +163,9 @@ final class MacWindow: Window {
             // The bottom left corner needs the actual size of the window, the requested size might be too small
             let knownRect = corner == .bottomRightCorner && !isFloating ? lastAppliedLayoutPhysicalRect : nil
             guard let windowRect = if let knownRect { knownRect } else { try await getAxRect(.cancellable) } else { return }
-            // Check for isHiddenInCorner for the second time because of the suspension point above
-            if !isHiddenInCorner {
+            noAwait {
+                // Check for isHiddenInCorner for the second time because of the suspension point above
+                if isHiddenInCorner { return }
                 let topLeftCorner = windowRect.topLeftCorner
                 let monitorRect = windowRect.center.monitorApproximation.rect // Similar to layoutFloatingWindow. Non idempotent
                 let absolutePoint = topLeftCorner - monitorRect.topLeftCorner
@@ -251,22 +253,26 @@ final class MacWindow: Window {
 
 extension Window {
     @MainActor
-    func relayoutWindow(on workspace: Workspace, _ cm: CancellationMode, forceTile: Bool = false) async throws {
-        let data = forceTile
-            ? unbindAndGetBindingDataForNewTilingWindow(workspace, window: self)
+    func relayoutWindow(on workspace: Workspace, _ cm: CancellationMode, forceTile: Bool = false) async throws -> ResOrTimeout<Void> {
+        let data: ResOrTimeout<BindingData> = forceTile
+            ? .succ(unbindAndGetBindingDataForNewTilingWindow(workspace, window: self))
             : try await unbindAndGetBindingDataForNewWindow(self.asMacWindow().windowId, self.asMacWindow().macApp, workspace, window: self, cm)
+        guard let data = data.valueOrNilIfTimeout else { return .timeout }
         bind(to: data.parent, adaptiveWeight: data.adaptiveWeight, index: data.index)
+        return .succ(())
     }
 }
 
 // The function is private because it's unsafe. It leaves the window in unbound state
 @MainActor
-private func unbindAndGetBindingDataForNewWindow(_ windowId: OpaqueWindowId, _ macApp: MacApp, _ workspace: Workspace, window: Window?, _ cm: CancellationMode) async throws -> BindingData {
+private func unbindAndGetBindingDataForNewWindow(_ windowId: OpaqueWindowId, _ macApp: MacApp, _ workspace: Workspace, window: Window?, _ cm: CancellationMode) async throws -> ResOrTimeout<BindingData> {
     let windowLevel = try await macApp.getWindowLevel(windowId, cm)
-    return switch try await macApp.getAxUiElementWindowType(windowId, windowLevel, cm) {
-        case .popup: BindingData(parent: macosPopupWindowsContainer, adaptiveWeight: WEIGHT_AUTO, index: INDEX_BIND_LAST)
-        case .dialog: BindingData(parent: workspace.floatingWindowsContainer, adaptiveWeight: WEIGHT_AUTO, index: INDEX_BIND_LAST)
-        case .window: unbindAndGetBindingDataForNewTilingWindow(workspace, window: window)
+    return try await macApp.getAxUiElementWindowType(windowId, windowLevel, cm).map { windowType in
+        switch windowType {
+            case .popup: BindingData(parent: macosPopupWindowsContainer, adaptiveWeight: WEIGHT_AUTO, index: INDEX_BIND_LAST)
+            case .dialog: BindingData(parent: workspace.floatingWindowsContainer, adaptiveWeight: WEIGHT_AUTO, index: INDEX_BIND_LAST)
+            case .window: unbindAndGetBindingDataForNewTilingWindow(workspace, window: window)
+        }
     }
 }
 

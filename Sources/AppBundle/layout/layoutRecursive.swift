@@ -30,7 +30,8 @@ extension TreeNode {
             case .floatingWindowsContainer(let container):
                 let windows = container.children.filterIsInstance(of: Window.self)
                 // todo make it parallel among different workspaces. Get rid of 'try await'
-                let rects = try await windows.mapConcurrently { try await $0.getAxRect(.cancellable) } // Probably not idempotent
+                let cm = CancellationMode.cancellable
+                let rects = try await windows.mapConcurrentlyOnMain(cm) { try await $0.getAxRect(cm) } // Probably not idempotent
                 for (window, windowRect) in zip(windows, rects) {
                     window.lastAppliedLayoutPhysicalRect = nil
                     window.lastAppliedLayoutVirtualRect = nil
@@ -165,11 +166,11 @@ extension TilingContainer {
             let padding = CGFloat(config.accordionPadding)
             let (lPadding, rPadding): (CGFloat, CGFloat) = switch index {
                 case 0 where inhabitedChildren.count == 1: (0, 0)
-                case 0:                                (0, padding)
-                case inhabitedChildren.indices.last:   (padding, 0)
-                case mruIndex - 1:                     (0, 2 * padding)
-                case mruIndex + 1:                     (2 * padding, 0)
-                default:                               (padding, padding)
+                case 0:                                    (0, padding)
+                case inhabitedChildren.indices.last:       (padding, 0)
+                case mruIndex - 1:                         (0, 2 * padding)
+                case mruIndex + 1:                         (2 * padding, 0)
+                default:                                   (padding, padding)
             }
             switch orientation {
                 case .h:

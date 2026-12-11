@@ -2,6 +2,9 @@ import AppKit
 import Common
 import Foundation
 
+nonisolated(unsafe) var _experimentalNativeTabs: Bool? = nil
+var experimentalNativeTabs: Bool { unsafe _experimentalNativeTabs == true }
+
 @MainActor public func initAppBundle() {
     Task.startUnstructured {
         initTerminationHandler()
@@ -9,6 +12,8 @@ import Foundation
         unsafe _isUnitTest = false
         initServerArgs()
         await waitForAccessibilityPermission_nonCancellable()
+        // The default is 6 seconds. Change it to 1 second
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1)
         if isDebug {
             await toggleReleaseServerIfDebug(.off)
         }
@@ -18,6 +23,7 @@ import Foundation
 
         await bootstrapConfig_nonCancellable()
         _ = await reloadConfig_nonCancellable()
+        unsafe _experimentalNativeTabs = config.experimentalNativeTabs
 
         startUnixSocketServer()
         GlobalObserver.initObserver()

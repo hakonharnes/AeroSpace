@@ -26,9 +26,11 @@ struct FrozenWorkspace: Sendable {
     let rootTilingNode: FrozenContainer
     let floatingWindows: [FrozenWindow]
     let macosUnconventionalWindows: [FrozenWindow]
+    let mostRecentWindowId: OpaqueWindowId?
 
     @MainActor init(_ workspace: Workspace) {
         name = workspace.name
+        mostRecentWindowId = workspace.mostRecentWindowRecursive?.windowId
         rootTilingNode = FrozenContainer(workspace.rootTilingContainer)
         floatingWindows = workspace.floatingWindows.map(FrozenWindow.init)
         macosUnconventionalWindows =
@@ -49,8 +51,12 @@ struct FrozenWorkspace: Sendable {
     )
 }
 
+@MainActor func isInClosedWindowsCache(_ windowId: OpaqueWindowId) -> Bool {
+    closedWindowsCache.windowIds.contains(windowId)
+}
+
 @MainActor func restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: Window) async throws -> Bool {
-    if !closedWindowsCache.windowIds.contains(newlyDetectedWindow.windowId) {
+    if !isInClosedWindowsCache(newlyDetectedWindow.windowId) {
         return false
     }
     let monitors = globalUnsortedMonitorInfos
@@ -73,7 +79,12 @@ struct FrozenWorkspace: Sendable {
             prevRoot.unbindFromParent()
             restoreTreeRecursive(frozenContainer: frozenWorkspace.rootTilingNode, parent: workspace)
             for window in (potentialOrphans - workspace.rootTilingContainer.allLeafWindowsRecursive) {
-                try await window.relayoutWindow(on: workspace, .cancellable, forceTile: true)
+                _ = try await window.relayoutWindow(on: workspace, .cancellable, forceTile: true)
+            }
+            if let mostRecentWindow = frozenWorkspace.mostRecentWindowId.flatMap({ MacWindow.get(byId: $0) }),
+               mostRecentWindow.nodeWorkspace == workspace
+            {
+                mostRecentWindow.markAsMostRecentChild()
             }
         }
 
@@ -93,6 +104,11 @@ private func restoreTreeRecursive(frozenContainer: FrozenContainer, parent: NonL
         frozenContainer.layout,
         index: INDEX_BIND_LAST,
     )
+    defer {
+        for index in frozenContainer.childIndicesInMruOrder.reversed() {
+            container.children.getOrNil(atIndex: index)?.markAsMostRecentChild()
+        }
+    }
 
     for child in frozenContainer.children {
         switch child {

@@ -35,7 +35,7 @@ struct SecureInputHolder: Equatable {
         let app = NSRunningApplication(processIdentifier: pid)
         return SecureInputHolder(
             pid: pid,
-            name: app?.localizedName ?? "pid \(pid)",
+            name: app?.localizedName ?? processName(pid) ?? "pid \(pid)",
             icon: app?.icon,
             isLoginWindow: app?.bundleIdentifier == lockScreenAppBundleId,
         )
@@ -286,4 +286,10 @@ extension View {
                 .overlay(shape.strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
         }
     }
+}
+
+private func processName(_ pid: pid_t) -> String? {
+    var buffer = [UInt8](repeating: 0, count: Int(MAXPATHLEN))
+    let length = unsafe proc_name(pid, &buffer, UInt32(buffer.count))
+    return length > 0 ? String(decoding: buffer.prefix(Int(length)), as: UTF8.self) : nil
 }
