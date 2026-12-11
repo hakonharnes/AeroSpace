@@ -106,6 +106,33 @@ struct PersistedLayoutTest {
         assertEquals((window.parent as? TilingContainer)?.orientation, .v)
     }
 
+    @Test func testMruOrderSurvivesMissingWindow() async throws {
+        // Window 100 closed while AeroSpace was stopped. Window 200 was the most recent one, not 300
+        let json = #"""
+            {"bootTime":42,"focusedWorkspace":"a",
+             "monitors":[{"topLeftCorner":[0,0],"visibleWorkspace":"a"}],
+             "workspaces":[
+               {"name":"a","monitor":{"topLeftCorner":[0,0],"visibleWorkspace":"a"},
+                "floatingWindows":[],"macosUnconventionalWindows":[],
+                "rootTilingNode":{"layout":"accordion","orientation":{"h":{}},"weight":1,"childIndicesInMruOrder":[1,2,0],"children":[
+                  {"window":{"_0":{"id":100,"pid":7,"weight":1}}},
+                  {"window":{"_0":{"id":200,"pid":7,"weight":1}}},
+                  {"window":{"_0":{"id":300,"pid":7,"weight":1}}}]}}]}
+            """#
+        let (world, _) = try #require(decodePersistedLayout(Data(json.utf8), expectedBootTime: 42))
+        seedClosedWindowsCache(world)
+        let previousWorkspace = mainMonitorInfo.visibleWorkspace
+        defer {
+            _ = mainMonitorInfo.setVisibleWorkspace(previousWorkspace)
+            resetClosedWindowsCache()
+        }
+        let c = Workspace.get(byName: "c").rootTilingContainer
+        let window200 = TestWindow.new(id: try #require(takePersistedOpaqueWindowId(200, pid: 7)), parent: c)
+        TestWindow.new(id: try #require(takePersistedOpaqueWindowId(300, pid: 7)), parent: c)
+        assertTrue(try await restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window200))
+        assertEquals(Workspace.get(byName: "a").rootTilingContainer.mostRecentChild, window200)
+    }
+
     @Test func testQuitDuringDebounceWritesLatestSnapshot() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

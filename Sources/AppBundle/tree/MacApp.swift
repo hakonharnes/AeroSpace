@@ -296,7 +296,7 @@ final class MacApp: AbstractApp {
             let result = try? windows.threadGuarded[nativeWindowId].flatMap { try body($0.ax, nativeWindowId, job) }
             future.complete(result)
         }
-        // The AX thread might never run the job: a hung app (AX calls time out only after 6s each), or a die() on the
+        // The AX thread might never run the job: a hung app (AX calls time out only after 1s each, see initAppBundle), or a die() on the
         // AX thread that waits for the main thread, which is here. Don't let one app block the quit
         guard let result = future.blockingGet(timeout: .seconds(2)) else {
             isUnresponsiveDuringTermination = true

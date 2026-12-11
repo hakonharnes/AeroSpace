@@ -96,7 +96,8 @@ struct FrozenWorkspace: Sendable {
 }
 
 @MainActor
-private func restoreTreeRecursive(frozenContainer: FrozenContainer, parent: NonLeafTreeNodeObject) {
+@discardableResult
+private func restoreTreeRecursive(frozenContainer: FrozenContainer, parent: NonLeafTreeNodeObject) -> TilingContainer {
     let container = TilingContainer(
         parent: parent,
         adaptiveWeight: frozenContainer.weight,
@@ -104,21 +105,26 @@ private func restoreTreeRecursive(frozenContainer: FrozenContainer, parent: NonL
         frozenContainer.layout,
         index: INDEX_BIND_LAST,
     )
+    // The indices refer to frozenContainer.children. Windows that are gone are skipped, so they can't refer to
+    // container.children
+    var restored: [Int: TreeNode] = [:]
     defer {
         for index in frozenContainer.childIndicesInMruOrder.reversed() {
-            container.children.getOrNil(atIndex: index)?.markAsMostRecentChild()
+            restored[index]?.markAsMostRecentChild()
         }
     }
 
-    for child in frozenContainer.children {
+    for (index, child) in frozenContainer.children.enumerated() {
         switch child {
             case .window(let w):
                 guard let window = MacWindow.get(byId: w.id) else { continue }
                 window.bind(to: container, adaptiveWeight: w.weight, index: INDEX_BIND_LAST)
+                restored[index] = window
             case .container(let c):
-                restoreTreeRecursive(frozenContainer: c, parent: container)
+                restored[index] = restoreTreeRecursive(frozenContainer: c, parent: container)
         }
     }
+    return container
 }
 
 // Consider the following case:
