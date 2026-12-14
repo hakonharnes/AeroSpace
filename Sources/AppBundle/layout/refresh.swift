@@ -270,10 +270,13 @@ func refreshObs(_: AXObserver, ax: AXUIElement, notif: CFString, refcon: UnsafeM
     let pid = axTaskLocalAppThreadToken?.pid // The observer is called on the AX thread of the app
     nativeFocusEpoch.bump()
     // The notification says which window is destroyed, no need to ask the app for its windows to find out.
-    // The element can't be asked anything anymore (that's the confirmation that it's dead), the id comes from refcon
-    let destroyedWindowId: UInt32? = notif == kAXUIElementDestroyedNotification && ax.containingNativeWindowId() == nil
-        ? unsafe refconToWindowId(refcon)
-        : nil
+    // The element can't be asked anything anymore (that's the confirmation that it's dead), the id comes from refcon.
+    // A timeout confirms nothing
+    let destroyedWindowId: UInt32? = if notif == kAXUIElementDestroyedNotification, case .fail = ax.containingNativeWindowId() {
+        unsafe refconToWindowId(refcon)
+    } else {
+        nil
+    }
     Task.startUnstructured { @MainActor in
         if !TrayMenuModel.shared.isEnabled { return }
         // WindowServer still shows the window for a while (it fades out), so it can't confirm the death. If an app
