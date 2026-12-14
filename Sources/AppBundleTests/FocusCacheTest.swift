@@ -62,6 +62,21 @@ struct FocusCacheTest {
         assertEquals(globalFocus.workspace, b)
     }
 
+    // The session that deferred the jump is cancelled before it applies it, or another session runs meanwhile.
+    // The next session must not consider the native focus synced, or the jump is lost
+    @Test func testDeferredJumpIsNotConsideredSyncedUntilItIsApplied() {
+        let (a, _, b, window2) = setUpTwoWorkspaces()
+        assertTrue(updateFocusCache(window2, deferJumpToInvisibleWorkspace: true) === window2)
+        // The session is cancelled here
+        assertTrue(updateFocusCache(window2, deferJumpToInvisibleWorkspace: true) === window2)
+        assertEquals(globalFocus.workspace, a) // Not yet
+
+        applyDeferredNativeFocus(window2)
+        assertEquals(globalFocus.workspace, b)
+        assertTrue(updateFocusCache(window2, deferJumpToInvisibleWorkspace: true) == nil) // Synced now
+        assertEquals(globalFocus.workspace, b)
+    }
+
     @Test func testDeferredJumpToInvisibleWorkspaceIsDroppedIfWindowWasClosed() {
         let (a, window1, _, window2) = setUpTwoWorkspaces()
         let deferred = updateFocusCache(window2, deferJumpToInvisibleWorkspace: true)
