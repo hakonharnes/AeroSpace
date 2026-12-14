@@ -425,6 +425,9 @@ The floating window parent container is determined as the smallest tiling contai
 
 This technique eliminates the need for an additional binding for focusing floating windows.
 
+Apps decide where their floating windows open, and how big they are.
+Use xref:commands.adoc#center-floating[center-floating] command in <<on-window-detected-callback>> if you want to decide it yourself.
+
 [#emulation-of-virtual-workspaces]
 == Emulation of virtual workspaces
 

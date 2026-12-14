@@ -28,6 +28,17 @@ private func queryWindowLevel(_ windowId: UInt32) -> MacOsWindowLevel? {
     return .new(windowLevel: windowLayer)
 }
 
+func queryWindowRectInWindowServer(_ windowId: UInt32) -> Rect? {
+    var ids = unsafe [UnsafeRawPointer(bitPattern: UInt(windowId))]
+    guard let array = unsafe CFArrayCreate(nil, &ids, ids.count, nil),
+          let infos = CGWindowListCreateDescriptionFromArray(array) as? [NSDictionary],
+          let info = infos.first(where: { ($0[kCGWindowNumber] as? NSNumber)?.uint32Value == windowId }),
+          let bounds = info[kCGWindowBounds] as? NSDictionary,
+          let rect = CGRect(dictionaryRepresentation: bounds)
+    else { return nil }
+    return Rect(topLeftX: rect.minX, topLeftY: rect.minY, width: rect.width, height: rect.height)
+}
+
 enum MacOsWindowLevel: Sendable, Equatable {
     case normalWindow
     case alwaysOnTopWindow
